@@ -1,0 +1,45 @@
+{
+  "name": "leave-wallet",
+  "private": true,
+  "version": "0.2.0",
+  "license": "MIT",
+  "type": "module",
+  "description": "休假存摺 App — 連隊休假勤務統計報告（Phase 1～4 完整版）",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview --host 0.0.0.0",
+    "typecheck": "tsc -b",
+    "test": "vitest run --project unit",
+    "test:rules": "node scripts/with-java.mjs firebase emulators:exec --only firestore,auth --project demo-leave-wallet \"vitest run --project emulator\"",
+    "emulators": "node scripts/emulators-with-scheduler.mjs",
+    "seed": "node scripts/seed-emulator.mjs",
+    "bootstrap:commander": "node scripts/bootstrap-commander.mjs",
+    "reset:password": "node scripts/reset-password.mjs"
+  },
+  "dependencies": {
+    "@date-fns/tz": "^1.5.0",
+    "date-fns": "^4.4.0",
+    "firebase": "^13.5.1",
+    "lucide-react": "^1.93.0",
+    "papaparse": "^5.7.2",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^6.0.0",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^26.6.12",
+    "@types/papaparse": "^5.5.3",
+    "@types/react": "^18.3.33",
+    "@types/react-dom": "^18.3.7",
+    "@vitejs/plugin-react": "^6.3.1",
+    "firebase-admin": "^14.7.0",
+    "firebase-tools": "^15.40.0",
+    "playwright-core": "^1.66.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.4",
+    "vitest": "^5.1.2"
+  }
+}

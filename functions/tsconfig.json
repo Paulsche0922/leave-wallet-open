@@ -1,0 +1,14 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "lib": ["ES2022"],
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "types": ["node"]
+  },
+  "include": ["src/**/*.ts", "../src/utils/cipHtmlAndLunarParser.ts", "../src/utils/indigenousRitualSyncEngine.ts", "../src/utils/indigenousRitualEngine.ts", "../src/constants/indigenousTribes.ts", "../src/types/**/*.ts"]
+}

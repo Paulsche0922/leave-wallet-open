@@ -1,0 +1,21 @@
+{
+  "name": "leave-wallet-functions",
+  "private": true,
+  "version": "0.1.0",
+  "description": "休假存摺 App — 後端排程追蹤原民會歲時祭儀公告與更正 Cloud Functions",
+  "main": "lib/index.js",
+  "engines": {
+    "node": "22"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "npx tsc --noEmit"
+  },
+  "dependencies": {
+    "firebase-admin": "^13.4.0",
+    "firebase-functions": "^6.3.2"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}

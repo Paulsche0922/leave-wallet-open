@@ -1,0 +1,15 @@
+{
+  "projects": {
+    "default": "demo-leave-wallet"
+  },
+  "targets": {
+    "demo-leave-wallet": {
+      "hosting": {
+        "leave-wallet": [
+          "demo-leave-wallet-site"
+        ]
+      }
+    }
+  },
+  "etags": {}
+}

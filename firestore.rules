@@ -1,0 +1,1580 @@
+rules_version = '2';
+
+// =====================================================================
+// 休假存摺 App — Firestore Security Rules（Phase 1～4 完整六級角色權限版）
+// ---------------------------------------------------------------------
+// 威脅模型：任何人都可能繞過前端直接呼叫 Firestore。所有權限一律在此驗證，
+//           前端隱藏按鈕只是 UX，不是安全邊界。
+// 身分：Firebase Auth（手機號碼轉成 {phone}@leave-wallet.invalid 帳號＋自設密碼）。
+//       Auth 帳號本身沒有任何資料權限；必須用「限時、一次性」開通碼
+//       在同一個 batch 內建立 lw_accounts/{uid} 並把開通碼標記為已使用，才取得身分。
+// 角色：lw_accounts/{uid}.role ∈ commander|manager|sub_manager|hr|member（只有連長能改）。
+//       輪替值星由 lw_duty/current 指派，與帳號角色分離。
+// ⚠️ 與點名簿共用資料庫時，正式部署前必須與點名簿的 rules 合併成同一份檔案，
+//    不可直接覆蓋（點名簿使用 roster/reports/history/meta/batches 集合）。
+// =====================================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------- 基本 ----------
+    // 匿名登入只給點名簿唯讀去個資同步表（rollcall_leave_sync），不算休假存摺的登入使用者
+    function authed() { return request.auth != null && request.auth.token.firebase.sign_in_provider != 'anonymous'; }
+    function rollcallReader() { return request.auth != null && request.auth.token.firebase.sign_in_provider == 'anonymous'; }
+    function uid() { return request.auth.uid; }
+    function acctPath(u) { return /databases/$(database)/documents/lw_accounts/$(u); }
+    function personPath(p) { return /databases/$(database)/documents/lw_personnel/$(p); }
+    function actPath(c) { return /databases/$(database)/documents/lw_activations/$(c); }
+    function openingPath(id) { return /databases/$(database)/documents/lw_opening_balances/$(id); }
+    function carryPath(id) { return /databases/$(database)/documents/lw_carryovers/$(id); }
+    function honorPoolPath(id) { return /databases/$(database)/documents/lw_honor_pools/$(id); }
+    function honorGrantPath(id) { return /databases/$(database)/documents/lw_honor_grants/$(id); }
+    function sysPath() { return /databases/$(database)/documents/lw_system/config; }
+
+    function hasAccount() { return authed() && exists(acctPath(uid())); }
+    function acct() { return get(acctPath(uid())).data; }
+    // lw_accounts 只能由已登入（非匿名）本人建立：有帳號即非匿名，不必再另查登入方式（省規則運算量）
+    function live() { return request.auth != null && exists(acctPath(uid())) && acct().disabled == false; }
+    function roleIn(rs) {
+      let a = acct();
+      return request.auth != null && exists(acctPath(uid())) && a.role in rs && a.disabled == false;
+    }
+    function isCommander() { return roleIn(['commander']); }
+    // 可看全連資料與初審剔退：連長、管理者、副管理者、假參
+    function isStaff() { return roleIn(['commander', 'manager', 'sub_manager', 'hr']); }
+    // 可代建檔／補登／排週表：連長、管理者、假參
+    function canProxy() { return roleIn(['commander', 'manager', 'hr']); }
+    function isDelegating() { return exists(sysPath()) && get(sysPath()).data.get('commanderDelegating', false) == true; }
+    function canFinalApprove() {
+      let a = acct();
+      return request.auth != null && exists(acctPath(uid())) && a.disabled == false
+        && (a.role == 'commander' || (a.role == 'manager' && isDelegating()));
+    }
+    function ownsPerson(p) { return live() && acct().personId == p; }
+    function myEmailIs(phone) { return request.auth.token.email == phone + '@leave-wallet.invalid'; }
+    function isOnDuty() {
+      let p = /databases/$(database)/documents/lw_duty/current;
+      return live() && exists(p) && request.time >= get(p).data.validFrom && request.time <= get(p).data.validUntil
+        && (uid() in get(p).data.dutyOfficerUids || uid() in get(p).data.dutyNcoUids);
+    }
+
+    // ---------- 型別 ----------
+    function isStr(v, mn, mx) { return v is string && v.size() >= mn && v.size() <= mx; }
+    function isYmd(v) { return v.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'); }
+    // 先做乘法／比對：型別不對（字串、null、布林）在這一步就出錯而被拒，不必另驗型別（省規則運算量）
+    function isHalf(v) { return v * 2 == math.floor(v * 2) && v >= 0 && v <= 1000; }
+    function isPhone(v) { return v.matches('^09[0-9]{8}$'); }
+    function changed() { return request.resource.data.diff(resource.data).affectedKeys(); }
+    function stamped(d) { return d.updatedBy == uid() && d.updatedAt == request.time; }
+    function leaveTypes() {
+      return ['COMFORT', 'COMPENSATORY', 'ADVANCE', 'HONOR', 'OFFICIAL', 'TRAINING_END', 'INDIGENOUS',
+              'PERSONAL', 'FAMILY_CARE', 'MENTAL_HEALTH', 'SICK', 'MENSTRUAL', 'MARRIAGE', 'BEREAVEMENT',
+              'MATERNITY', 'PRENATAL', 'PATERNITY', 'NIGHT_PASS', 'NIGHT_STAY'];
+    }
+
+    function validProfile(p) {
+      let optCount = ('parentTribe' in p ? 1 : 0) + ('parentTribe2' in p ? 1 : 0) + ('spouseTribe' in p ? 1 : 0);
+      return p is map && p.size() == 12 + optCount
+        && isStr(p.name, 1, 20) && isStr(p.rank, 1, 10)
+        && p.rankTier in ['OFFICER', 'NCO', 'ENLISTED'] && p.serviceType in ['VOLUNTEER', 'CONSCRIPT']
+        && isStr(p.department, 1, 20) && p.gender in ['MALE', 'FEMALE'] && p.isIndigenous is bool
+        && (p.indigenousTribe == null || isStr(p.indigenousTribe, 1, 20))
+        && (!('parentTribe' in p) || p.parentTribe == null || isStr(p.parentTribe, 1, 20))
+        && (!('parentTribe2' in p) || p.parentTribe2 == null || isStr(p.parentTribe2, 1, 20))
+        && (!('spouseTribe' in p) || p.spouseTribe == null || isStr(p.spouseTribe, 1, 20))
+        && p.residenceZone in ['LOCAL_COUNTY', 'NEARBY_COUNTY', 'FAR_COUNTY']
+        && isYmd(p.expectedDischargeDate) && (p.commissionDate == null || isYmd(p.commissionDate))
+        && p.nightOutTier in ['PASS_ONLY', 'STAY_ELIGIBLE'];
+    }
+
+    function validPersonnel(d, pid) {
+      let optCount = ('returnResetDate' in d ? 1 : 0);
+      return d.size() == 14 + optCount && d.personId == pid
+        && isStr(d.createdBy, 1, 64) && d.createdByMode is string
+        && (d.accountUid == null || isStr(d.accountUid, 1, 64))
+        && d.createdAt is timestamp && d.updatedAt is timestamp && isStr(d.updatedBy, 1, 64)
+        && (d.rollcallPersonId == null || (d.rollcallPersonId is string && d.rollcallPersonId.matches('^[A-Za-z0-9_-]{1,64}$')))
+        && isPhone(d.phone)
+        && d.employmentStatus in ['ACTIVE', 'ARCHIVED_TRANSFERRED', 'ARCHIVED_DISCHARGED']
+        && validProfile(d.submittedProfile)
+        && (d.approvedProfile == null || d.approvedProfile == d.submittedProfile || validProfile(d.approvedProfile))
+        && d.approvalStatus in ['APPROVED', 'PENDING', 'REJECTED']
+        && (d.approvalStatus != 'APPROVED' || d.approvedProfile == d.submittedProfile)
+        && d.mustRefillBalancesOnReturn is bool
+        && (!('returnResetDate' in d) || d.returnResetDate == null || isYmd(d.returnResetDate));
+    }
+
+    // ---------- 系統設定（含首位連長一次性啟用鎖、連長不在營開放管理者代理複審開關、留守底線 ＋ 原民會歲時祭儀定期追蹤中繼資料）----------
+    match /lw_system/{docId} {
+      allow read: if live();
+      allow write: if (docId == 'bootstrap' && authed()
+          && !exists(/databases/$(database)/documents/lw_system/bootstrap)
+          && resource == null
+          && request.resource.data.size() == 3
+          && request.resource.data.commanderUid == uid()
+          && isStr(request.resource.data.commanderPersonId, 1, 64)
+          && request.resource.data.bootstrappedAt == request.time
+          && getAfter(acctPath(uid())).data.role == 'commander')
+        || (isCommander() && docId == 'config'
+          && request.resource.data.keys().hasOnly(['activationTtlHours', 'inviteRegistrationOpen', 'commanderDelegating', 'unitDisplayName', 'updatedBy', 'updatedAt'])
+          && request.resource.data.activationTtlHours is int && request.resource.data.inviteRegistrationOpen is bool
+          && (!('commanderDelegating' in request.resource.data) || request.resource.data.commanderDelegating is bool)
+          && (!('unitDisplayName' in request.resource.data) || (isStr(request.resource.data.unitDisplayName, 0, 20) && !request.resource.data.unitDisplayName.matches('.*09[0-9]{8}.*')))
+          && stamped(request.resource.data))
+        || (isCommander() && docId == 'manning_rules'
+          && request.resource.data.keys().hasOnly(['minTotalRatioPercent', 'minOfficer', 'minNco', 'minEnlisted', 'updatedBy', 'updatedAt'])
+          && request.resource.data.minTotalRatioPercent is int && request.resource.data.minOfficer is int
+          && request.resource.data.minNco is int && request.resource.data.minEnlisted is int
+          && stamped(request.resource.data))
+        || (isCommander() && docId == 'nightout_policy'
+          && validNightOutPolicy(request.resource.data)
+          && stamped(request.resource.data));
+    }
+
+    // ---------- 全連公開名冊摘要（無任何機敏個資，供共用行事曆與值星看板動態計算每日在營／休假母數）----------
+    match /lw_public_roster/{pid} {
+      allow read: if live();
+      allow create, update: if validPublicRoster(pid, request.resource.data)
+        && request.resource.data.updatedAt == request.time && request.resource.data.updatedBy == uid()
+        && (canProxy() || (authed() && getAfter(acctPath(uid())).data.personId == pid && getAfter(personPath(pid)).data.accountUid == uid()));
+      allow delete: if false;
+    }
+
+    function validNightOutPolicy(d) {
+      let levels = ['NONE', 'BAN_STAY_ONLY', 'BAN_ALL'];
+      return d.size() == 7
+        && d.keys().hasOnly(['unitBanLevel', 'groupBanLevels', 'startDate', 'endDate', 'reason', 'updatedBy', 'updatedAt'])
+        && d.unitBanLevel in levels
+        && d.groupBanLevels is map && d.groupBanLevels.size() == 4
+        && d.groupBanLevels.keys().hasAll(['OFFICER', 'NCO', 'VOLUNTEER_ENLISTED', 'CONSCRIPT'])
+        && d.groupBanLevels.OFFICER in levels
+        && d.groupBanLevels.NCO in levels
+        && d.groupBanLevels.VOLUNTEER_ENLISTED in levels
+        && d.groupBanLevels.CONSCRIPT in levels
+        && isYmd(d.startDate) && isYmd(d.endDate) && d.startDate <= d.endDate
+        && isStr(d.reason, 0, 200);
+    }
+
+    function validPublicRoster(pid, d) {
+      return d.size() == 8
+        && d.personId == pid && isStr(d.personDisplayName, 1, 40) && !d.personDisplayName.matches('.*09[0-9]{8}.*')
+        && isStr(d.department, 1, 20) && d.rankTier in ['OFFICER', 'NCO', 'ENLISTED']
+        && d.employmentStatus in ['ACTIVE', 'ARCHIVED_TRANSFERRED', 'ARCHIVED_DISCHARGED']
+        && d.isApproved is bool;
+    }
+
+    // ---------- 全連共用放假行事曆公開遮罩集合（只含已核定公告之休假鐘點與在營留守，絕不含具體假別或處罰事由）----------
+    // 只容許與同一人的來源單在同一筆交易一起清除。手動補登無來源，不能刪。
+    function removedSchedule(id, pid) {
+      let path = /databases/$(database)/documents/lw_weekly_schedules/$(id);
+      return get(path).data.personId == pid && !existsAfter(path);
+    }
+    function removedRequest(id, pid) {
+      let path = /databases/$(database)/documents/lw_leave_requests/$(id);
+      return get(path).data.personId == pid && !existsAfter(path);
+    }
+    function clearedProjections(calId, syncId) {
+      return !existsAfter(/databases/$(database)/documents/lw_public_calendar/$(calId))
+        && !existsAfter(/databases/$(database)/documents/rollcall_leave_sync/$(syncId));
+    }
+
+    match /lw_public_calendar/{entryId} {
+      allow read: if live();
+      allow create: if canFinalApprove() && validPublicCalendar(entryId, request.resource.data)
+        && request.resource.data.state == 'PUBLISHED' && stamped(request.resource.data);
+      allow update: if validPublicCalendar(entryId, request.resource.data) && stamped(request.resource.data)
+        && (canFinalApprove() || (isStaff() && request.resource.data.state == 'CANCELLED'));
+      allow delete: if isCommander() && resource.data.entryId == entryId
+        && (entryId.matches('^LR_.+') ? removedRequest(entryId[3:entryId.size()], resource.data.personId)
+          : removedSchedule(entryId, resource.data.personId));
+    }
+
+    function validPublicCalendar(entryId, d) {
+      return d.size() == 19
+        && d.entryId == entryId && isYmd(d.weekStart) && isStr(d.personId, 1, 64)
+        && isStr(d.personDisplayName, 1, 40) && !d.personDisplayName.matches('.*09[0-9]{8}.*')
+        && isStr(d.department, 1, 20) && d.rankTier in ['OFFICER', 'NCO', 'ENLISTED']
+        && d.mode in ['LEAVE', 'STAYBEHIND'] && isStr(d.batchLabel, 0, 40)
+        && (d.leaveStartDate == null || isYmd(d.leaveStartDate))
+        && (d.leaveEndDate == null || isYmd(d.leaveEndDate))
+        && isHalf(d.scheduledDays)
+        && (d.startAt == null || isStr(d.startAt, 19, 32))
+        && (d.endAt == null || isStr(d.endAt, 19, 32))
+        && d.staybehindDates is list && d.state in ['PUBLISHED', 'CANCELLED']
+        && isStr(d.publishedAt, 10, 40) && d.revision is int && d.revision >= 1
+        && (entryId.matches('^LR_.+')
+            ? (getAfter(/databases/$(database)/documents/lw_leave_requests/$(entryId[3:entryId.size()])).data.status == 'APPROVED') == (d.state == 'PUBLISHED')
+            : ((getAfter(/databases/$(database)/documents/lw_weekly_schedules/$(entryId)).data.status == 'APPROVED') == (d.state == 'PUBLISHED')
+              // 整段休假被連長改為留守：排休仍為已核定，但公開行事曆標示取消
+              || (d.state == 'CANCELLED' && acct().role == 'commander'
+                  && getAfter(/databases/$(database)/documents/lw_weekly_schedules/$(entryId)).data.status == 'APPROVED'
+                  && getAfter(/databases/$(database)/documents/lw_weekly_schedules/$(entryId)).data.get('staybehindCancelledDates', {}).size() > 0)));
+    }
+
+    // ---------- 全連公開任務行事曆項目 ----------
+    match /lw_unit_tasks/{taskId} {
+      allow read: if live();
+      allow create, update: if canProxy()
+        && request.resource.data.keys().hasOnly(['title', 'category', 'startDate', 'endDate', 'note', 'updatedBy', 'updatedAt'])
+        && request.resource.data.keys().hasAll(['title', 'category', 'startDate', 'endDate', 'note', 'updatedBy', 'updatedAt'])
+        && isStr(request.resource.data.title, 1, 60)
+        && request.resource.data.category in ['TRAINING', 'MAINTENANCE', 'INSPECTION', 'DUTY']
+        && isYmd(request.resource.data.startDate) && isYmd(request.resource.data.endDate)
+        && request.resource.data.startDate <= request.resource.data.endDate
+        && isStr(request.resource.data.note, 0, 200)
+        && stamped(request.resource.data);
+      allow delete: if canProxy();
+    }
+
+    // ---------- 慰假計算機：已核定不在職／先前服役年資紀錄 ＆ 年資資料修正申請（假參初審 → 連長複審）----------
+    match /lw_absence_records/{pid} {
+      allow read: if isStaff() || ownsPerson(pid);
+      // 連長可改全部；假參只能設定不在營期間（留停、受訓等），不能動先前服役段
+      allow create, update: if (isCommander()
+          || (roleIn(['hr']) && request.resource.data.priorSegments == (resource == null ? [] : resource.data.priorSegments)))
+        && request.resource.data.keys().hasOnly(['personId', 'priorSegments', 'absencePeriods', 'lastChangeNote', 'updatedBy', 'updatedAt'])
+        && (!('lastChangeNote' in request.resource.data) || isStr(request.resource.data.lastChangeNote, 0, 300))
+        && request.resource.data.absencePeriods.size() <= 60
+        && request.resource.data.keys().hasAll(['personId', 'priorSegments', 'absencePeriods', 'updatedBy', 'updatedAt'])
+        && request.resource.data.personId == pid
+        && request.resource.data.priorSegments is list
+        && request.resource.data.absencePeriods is list
+        && stamped(request.resource.data);
+      allow delete: if false;
+    }
+
+    match /lw_seniority_requests/{reqId} {
+      allow read: if isStaff() || (resource != null && ownsPerson(resource.data.personId)) || (resource == null && live() && reqId == 'SR_' + acct().personId);
+      allow create, update: if validSeniorityRequest(reqId, request.resource.data) && stamped(request.resource.data) && (
+        (request.resource.data.status == 'PENDING_HR'
+          && (ownsPerson(request.resource.data.personId) || canProxy())
+          && request.resource.data.approvedByUid == null && request.resource.data.rejectionReason == null)
+        || (isStaff() && resource != null && request.resource.data.status == 'PENDING_COMMANDER'
+          && resource.data.status == 'PENDING_HR' && request.resource.data.reviewedByHrUid == uid())
+        || (isStaff() && resource != null && request.resource.data.status == 'REJECTED_BY_HR'
+          && isStr(request.resource.data.rejectionReason, 2, 200) && request.resource.data.approvedByUid == null)
+        || (isCommander() && resource != null && request.resource.data.status == 'APPROVED'
+          && request.resource.data.approvedByUid == uid())
+      );
+      allow delete: if false;
+    }
+
+    function validSeniorityRequest(reqId, d) {
+      let k = ['personId', 'personDisplayName', 'department', 'proposedCommissionDate', 'priorSegments',
+               'absencePeriods', 'reason', 'status', 'rejectionReason', 'reviewedByHrUid', 'approvedByUid',
+               'updatedBy', 'updatedAt'];
+      return d.size() == k.size() && d.keys().hasAll(k)
+        && reqId == 'SR_' + d.personId && isStr(d.personId, 1, 64)
+        && isStr(d.personDisplayName, 1, 40) && isStr(d.department, 1, 20)
+        && isYmd(d.proposedCommissionDate)
+        && d.priorSegments is list && d.absencePeriods is list
+        && isStr(d.reason, 2, 300)
+        && d.status in ['PENDING_HR', 'REJECTED_BY_HR', 'PENDING_COMMANDER', 'APPROVED']
+        && (d.rejectionReason == null || isStr(d.rejectionReason, 2, 200));
+    }
+
+    // ---------- 原住民族歲時祭儀各年度公告與更正紀錄（全連可讀；僅由假參人工填入／更正核對，既有公告永久保留）----------
+    match /lw_ritual_notices/{yearId} {
+      allow read: if live();
+      allow write: if roleIn(['hr', 'commander']) && validRitualNotice(yearId, request.resource.data) && stamped(request.resource.data);
+      allow delete: if false;
+    }
+
+    function validRitualNotice(yearId, d) {
+      let k = ['applicableYear', 'status', 'title', 'docNumber', 'sourceName', 'sourceUrl', 'portalUrl',
+               'publishedDate', 'sourceUpdatedAt', 'syncedAt', 'confirmedAt', 'confirmedBy',
+               'includeAdjacentWorkday', 'isAmendment', 'amendmentNote', 'version', 'ceremonies',
+               'pendingCandidate', 'updatedBy', 'updatedAt'];
+      return d.size() == k.size() && d.keys().hasAll(k)
+        && d.applicableYear is int && d.applicableYear >= 2000 && d.applicableYear <= 2100
+        && yearId == string(d.applicableYear)
+        && d.status in ['CONFIRMED', 'PENDING_REVIEW']
+        && isStr(d.title, 1, 200) && isStr(d.docNumber, 0, 100)
+        && isStr(d.sourceName, 1, 100) && isStr(d.sourceUrl, 1, 500) && isStr(d.portalUrl, 1, 500)
+        && isYmd(d.publishedDate) && isStr(d.sourceUpdatedAt, 10, 40) && isStr(d.syncedAt, 10, 40)
+        && (d.confirmedAt == null || isStr(d.confirmedAt, 10, 40))
+        && (d.confirmedBy == null || isStr(d.confirmedBy, 1, 64))
+        && d.includeAdjacentWorkday is bool && d.isAmendment is bool && isStr(d.amendmentNote, 0, 500)
+        && d.version is int && d.version >= 1 && d.ceremonies is list
+        && (d.status != 'CONFIRMED' || d.ceremonies.size() > 0)
+        && (d.pendingCandidate == null || d.pendingCandidate is map);
+    }
+
+    // ---------- 開通碼（限時、一次性）----------
+    match /lw_activations/{code} {
+      // 持有開通碼者才能讀到（碼本身即秘密；不得列舉）
+      allow get: if authed();
+      allow list: if canProxy();
+      allow create: if code.matches('^[A-HJ-NP-Z2-9]{10,16}$') && validActivationCreate(request.resource.data);
+      allow update: if revokeActivation(code) || bindActivation(code);
+      allow delete: if false;
+    }
+
+    function validActivationCreate(d) {
+      let k = ['type', 'personId', 'phone', 'grantRole', 'expiresAt', 'usedBy', 'usedAt', 'revoked', 'revokedBy', 'createdBy', 'createdAt'];
+      return d.keys().hasOnly(k) && d.keys().hasAll(k)
+        && d.grantRole == 'member' && d.usedBy == null && d.usedAt == null
+        && d.revoked == false && d.revokedBy == null
+        && d.createdBy == uid() && d.createdAt == request.time
+        && d.expiresAt is timestamp && d.expiresAt > request.time
+        && d.expiresAt <= request.time + duration.value(168, 'h')
+        && ((d.type == 'PERSON_BOUND' && canProxy() && isStr(d.personId, 1, 64) && isPhone(d.phone))
+            || (d.type == 'SELF_REGISTER' && isCommander() && d.personId == null && d.phone == null));
+    }
+
+    function revokeActivation(code) {
+      return canProxy() && resource.data.usedBy == null && request.resource.data.revoked == true
+        && request.resource.data.revokedBy == uid() && changed().hasOnly(['revoked', 'revokedBy']);
+    }
+
+    // 開通者在同一個 batch 中建立自己的帳號時，才能把開通碼標記為已用
+    function bindActivation(code) {
+      return authed() && resource.data.usedBy == null && resource.data.revoked == false
+        && resource.data.expiresAt > request.time
+        && changed().hasOnly(['usedBy', 'usedAt'])
+        && request.resource.data.usedBy == uid() && request.resource.data.usedAt == request.time
+        && getAfter(acctPath(uid())).data.activationCode == code;
+    }
+
+    // ---------- 帳號 ----------
+    match /lw_accounts/{accountUid} {
+      allow get: if (authed() && uid() == accountUid) || isStaff();
+      allow list: if isStaff();
+      allow create: if authed() && uid() == accountUid
+        && (validAccountCreate(accountUid, request.resource.data) || validResetAccount(accountUid, request.resource.data));
+      // 只有連長可改角色／停用，且不可改自己（避免全連失去最高管理者）
+      allow update: if (isCommander() && accountUid != uid()
+        && changed().hasOnly(['role', 'disabled', 'updatedBy', 'updatedAt'])
+        && request.resource.data.role in ['commander', 'manager', 'sub_manager', 'hr', 'member']
+        && request.resource.data.disabled is bool && stamped(request.resource.data))
+        || resetDisableOld(accountUid);
+      allow delete: if false;
+    }
+
+    function validAccountCreate(u, d) {
+      let act = get(actPath(d.activationCode)).data;
+      let person = getAfter(personPath(d.personId)).data;
+      return d.size() == 6 && isStr(d.personId, 1, 64) && isStr(d.activationCode, 10, 16)
+        && isPhone(d.phone) && myEmailIs(d.phone) && d.disabled == false && d.createdAt == request.time
+        && act.usedBy == null && act.revoked == false && act.expiresAt > request.time
+        && getAfter(actPath(d.activationCode)).data.usedBy == u
+        && d.role == act.grantRole && (act.phone == null || act.phone == d.phone)
+        && person.accountUid == u && person.phone == d.phone && person.employmentStatus == 'ACTIVE'
+        && ((act.type == 'PERSON_BOUND' && d.personId == act.personId)
+            || (act.type in ['SELF_REGISTER', 'BOOTSTRAP_COMMANDER'] && !exists(personPath(d.personId))));
+    }
+
+    // ---------- 密碼重設碼：假參（只能給一般使用者）／連長（任何人）發給本人；本人憑碼建立新登入並承接原帳號、角色不變 ----------
+    function resetPath(c) { return /databases/$(database)/documents/lw_password_resets/$(c); }
+    function myResetEmail(phone) { return request.auth.token.email.matches('^' + phone + '[.]r[a-z0-9]{4,16}@leave-wallet[.]invalid$'); }
+    match /lw_password_resets/{code} {
+      allow get: if authed();
+      allow list: if roleIn(['commander', 'hr']);
+      allow create: if code.matches('^[A-HJ-NP-Z2-9]{10,16}$') && validResetCreate(request.resource.data);
+      allow update: if (roleIn(['commander', 'hr']) && resource.data.usedBy == null
+          && changed().hasOnly(['revoked']) && request.resource.data.revoked == true)
+        || (authed() && resource.data.usedBy == null && resource.data.revoked == false && resource.data.expiresAt > request.time
+          && changed().hasOnly(['usedBy', 'usedAt']) && request.resource.data.usedBy == uid() && request.resource.data.usedAt == request.time
+          && !exists(acctPath(uid())) && getAfter(acctPath(uid())).data.activationCode == code);
+      allow delete: if false;
+    }
+    function validResetCreate(d) {
+      let p = get(personPath(d.personId)).data;
+      return d.size() == 10
+        && d.keys().hasOnly(['personId', 'personDisplayName', 'phone', 'oldAccountUid', 'expiresAt', 'usedBy', 'usedAt', 'revoked', 'createdBy', 'createdAt'])
+        && roleIn(['commander', 'hr']) && d.createdBy == uid() && d.createdAt == request.time
+        && d.expiresAt is timestamp && d.expiresAt > request.time && d.expiresAt <= request.time + duration.value(24, 'h')
+        && d.usedBy == null && d.usedAt == null && d.revoked == false
+        && isStr(d.personDisplayName, 1, 40) && isPhone(d.phone) && p.phone == d.phone && p.employmentStatus == 'ACTIVE'
+        && p.accountUid == d.oldAccountUid && d.oldAccountUid != uid()
+        && (isCommander() || get(acctPath(d.oldAccountUid)).data.role == 'member');
+    }
+    // 新帳號：照抄原帳號的角色；同一批必須停用原帳號、把人員綁到新帳號、標記重設碼已用
+    function validResetAccount(u, d) {
+      let r = get(resetPath(d.activationCode)).data;
+      return d.size() == 6 && d.keys().hasOnly(['personId', 'role', 'phone', 'activationCode', 'disabled', 'createdAt'])
+        && r.usedBy == null && r.revoked == false && r.expiresAt > request.time
+        && getAfter(resetPath(d.activationCode)).data.usedBy == u
+        && d.personId == r.personId && d.phone == r.phone && myResetEmail(d.phone)
+        && d.role == get(acctPath(r.oldAccountUid)).data.role
+        && d.disabled == false && d.createdAt == request.time
+        && get(personPath(d.personId)).data.accountUid == r.oldAccountUid
+        && getAfter(personPath(d.personId)).data.accountUid == u
+        && getAfter(acctPath(r.oldAccountUid)).data.disabled == true;
+    }
+    function resetDisableOld(a) {
+      let mine = getAfter(acctPath(uid())).data;
+      let r = getAfter(resetPath(mine.activationCode)).data;
+      return authed() && a != uid() && !exists(acctPath(uid()))
+        && changed().hasOnly(['disabled']) && request.resource.data.disabled == true
+        && r.usedBy == uid() && r.oldAccountUid == a && mine.personId == resource.data.personId;
+    }
+    function rebindPerson(pid) {
+      let mine = getAfter(acctPath(uid())).data;
+      let r = getAfter(resetPath(mine.activationCode)).data;
+      return authed() && !exists(acctPath(uid())) && changed().hasOnly(['accountUid'])
+        && request.resource.data.accountUid == uid() && mine.personId == pid
+        && r.usedBy == uid() && r.personId == pid && resource.data.accountUid == r.oldAccountUid;
+    }
+    // 登入別名：免登入可讀單筆（登入前要知道用哪個帳號），不可列舉；只能由剛重設的本人寫自己的
+    match /lw_login_alias/{phone} {
+      allow get: if true;
+      allow list: if false;
+      allow create, update: if authed() && isPhone(phone)
+        && request.resource.data.keys().hasOnly(['email', 'updatedAt']) && request.resource.data.size() == 2
+        && request.resource.data.email == request.auth.token.email && myResetEmail(phone)
+        && request.resource.data.updatedAt == request.time
+        && getAfter(acctPath(uid())).data.phone == phone;
+      allow delete: if false;
+    }
+
+    // ---------- 人員主檔 ----------
+    match /lw_personnel/{pid} {
+      allow get: if isStaff() || ownsPerson(pid);
+      allow list: if isStaff();
+      allow create: if proxyCreatePerson(pid) || selfOnboardPerson(pid);
+      allow update: if staffUpdatePerson(pid) || bindPerson(pid) || dutyLinkRollcall(pid) || rebindPerson(pid) || selfExtendDischarge(pid);
+      allow delete: if false;
+    }
+
+    function proxyCreatePerson(pid) {
+      let d = request.resource.data;
+      return canProxy() && validPersonnel(d, pid) && d.accountUid == null
+        && d.createdBy == uid() && d.createdAt == request.time && stamped(d)
+        && d.employmentStatus == 'ACTIVE' && d.mustRefillBalancesOnReturn == false
+        && ((isCommander() && d.createdByMode == 'COMMANDER_DIRECT' && d.approvalStatus == 'APPROVED')
+            || (!isCommander() && d.createdByMode == 'HR_PROXY' && d.approvalStatus == 'PENDING' && d.approvedProfile == null));
+    }
+
+    function selfOnboardPerson(pid) {
+      let d = request.resource.data;
+      let a = getAfter(acctPath(uid())).data;
+      let act = get(actPath(a.activationCode)).data;
+      return authed()
+        && ((act.type == 'SELF_REGISTER' && d.createdByMode == 'INVITE_SELF' && d.approvalStatus == 'PENDING' && d.approvedProfile == null)
+            || (act.type == 'BOOTSTRAP_COMMANDER' && d.createdByMode == 'COMMANDER_BOOTSTRAP' && d.approvalStatus == 'APPROVED'
+                && !exists(/databases/$(database)/documents/lw_system/bootstrap)
+                && getAfter(/databases/$(database)/documents/lw_system/bootstrap).data.commanderUid == uid()))
+        && validPersonnel(d, pid) && d.accountUid == uid() && myEmailIs(d.phone)
+        && d.createdBy == uid() && d.createdAt == request.time && stamped(d)
+        && d.employmentStatus == 'ACTIVE' && d.mustRefillBalancesOnReturn == false
+        && (d.rollcallPersonId == null || act.type == 'SELF_REGISTER')
+        && a.personId == pid && act.usedBy == null && act.revoked == false && act.expiresAt > request.time
+        && getAfter(actPath(a.activationCode)).data.usedBy == uid();
+    }
+
+    // 值星官／值星班長、假參、連長：直接對應／變更／解除點名簿人員 ID（免審核，須同批更新對應鏡像，不能動其他欄位）
+    function dutyLinkRollcall(pid) {
+      let d = request.resource.data;
+      return (isOnDuty() || roleIn(['hr', 'commander'])) && resource.data.employmentStatus == 'ACTIVE'
+        && changed().hasOnly(['rollcallPersonId', 'updatedAt', 'updatedBy']) && stamped(d)
+        && (d.rollcallPersonId == null || (d.rollcallPersonId is string && d.rollcallPersonId.matches('^[A-Za-z0-9_-]{1,64}$')))
+        && getAfter(/databases/$(database)/documents/lw_rollcall_links/$(pid)).data.rollcallPersonId == d.rollcallPersonId;
+    }
+
+    // 本人自填預計退伍日（留營／續留營）：免核定、立即生效，只能往後延；往前改仍走假參／連長
+    function selfExtendDischarge(pid) {
+      let d = request.resource.data;
+      let o = resource.data;
+      let n = d.submittedProfile.expectedDischargeDate;
+      return ownsPerson(pid) && o.employmentStatus == 'ACTIVE' && stamped(d)
+        && changed().hasOnly(['submittedProfile', 'approvedProfile', 'updatedAt', 'updatedBy'])
+        && n.matches('^20[0-9]{2}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$')
+        && n >= o.submittedProfile.expectedDischargeDate && onlyDischarge(d.submittedProfile, o.submittedProfile)
+        && (o.approvedProfile == null
+          ? d.approvedProfile == null && n > o.submittedProfile.expectedDischargeDate
+          : d.approvedProfile.expectedDischargeDate == n && n > o.approvedProfile.expectedDischargeDate
+            && onlyDischarge(d.approvedProfile, o.approvedProfile));
+    }
+    function onlyDischarge(n, o) { return n.diff(o).affectedKeys().hasOnly(['expectedDischargeDate']); }
+
+    function bindPerson(pid) {
+      return authed() && resource.data.accountUid == null && resource.data.employmentStatus == 'ACTIVE'
+        && myEmailIs(resource.data.phone)
+        && changed().hasOnly(['accountUid']) && request.resource.data.accountUid == uid()
+        && getAfter(acctPath(uid())).data.personId == pid;
+    }
+
+    function staffUpdatePerson(pid) {
+      let d = request.resource.data;
+      let keys = changed();
+      return canProxy() && validPersonnel(d, pid) && stamped(d)
+        && keys.hasOnly(['submittedProfile', 'approvedProfile', 'approvalStatus', 'rollcallPersonId',
+                         'employmentStatus', 'mustRefillBalancesOnReturn', 'returnResetDate', 'updatedAt', 'updatedBy'])
+        && (isCommander() || (
+             !keys.hasAny(['approvedProfile', 'employmentStatus', 'mustRefillBalancesOnReturn', 'returnResetDate'])
+             && (!keys.hasAny(['approvalStatus', 'submittedProfile']) || d.approvalStatus == 'PENDING')));
+    }
+
+    // ---------- 點名簿對應鏡像（只有人員代號→點名簿人員 ID，無個資；值星據此看誰已對上）----------
+    // 任何寫入都必須與人員主檔寫入後的 rollcallPersonId 完全一致，不能單獨竄改
+    match /lw_rollcall_links/{pid} {
+      allow read: if live();
+      allow create, update: if live()
+        && request.resource.data.keys().hasOnly(['rollcallPersonId', 'updatedBy', 'updatedAt']) && request.resource.data.size() == 3
+        && stamped(request.resource.data)
+        && (request.resource.data.rollcallPersonId == null
+            || (request.resource.data.rollcallPersonId is string && request.resource.data.rollcallPersonId.matches('^[A-Za-z0-9_-]{1,64}$')))
+        && getAfter(personPath(pid)).data.get('rollcallPersonId', null) == request.resource.data.rollcallPersonId;
+      allow delete: if false;
+    }
+
+    // ---------- 值星指派（與帳號角色分離）----------
+    match /lw_duty/{docId} {
+      allow read: if live();
+      allow write: if isCommander() && docId == 'current'
+        && request.resource.data.keys().hasOnly(['dutyOfficerUids', 'dutyOfficerPersonIds', 'dutyNcoUids', 'dutyNcoPersonIds', 'validFrom', 'validUntil', 'updatedBy', 'updatedAt'])
+        && request.resource.data.dutyOfficerUids is list && request.resource.data.dutyOfficerPersonIds is list
+        && request.resource.data.dutyNcoUids is list && request.resource.data.dutyNcoPersonIds is list
+        && request.resource.data.validFrom is timestamp && request.resource.data.validUntil is timestamp
+        && request.resource.data.validFrom < request.resource.data.validUntil
+        && stamped(request.resource.data);
+    }
+
+    // ---------- 歷史補登（如 2026：休假只計日數，不存次數）----------
+    match /lw_leave_history/{hid} {
+      allow read: if isStaff() || ownsPerson(resource.data.personId);
+      // 補登紀錄直接影響存摺：只有連長能寫（核定假參送審單時寫入）；假參／管理者改走 lw_history_proposals 送審
+      allow create: if roleIn(['commander']) && validHistory(hid, request.resource.data)
+        && request.resource.data.createdBy == uid() && request.resource.data.createdAt == request.time;
+      allow update: if roleIn(['commander']) && validHistory(hid, request.resource.data)
+        && ((changed().hasOnly(['days', 'note', 'updatedBy', 'updatedAt']) && stamped(request.resource.data))
+            || (request.resource.data.createdBy == uid() && request.resource.data.createdAt == request.time));
+      allow delete: if roleIn(['commander']);
+    }
+
+    // ---------- 補登已休假送審單：假參／管理者送出 → 連長核定（核定時連長另行寫入補登紀錄）----------
+    match /lw_history_proposals/{pid} {
+      allow read: if isStaff() || ownsPerson(resource.data.personId);
+      allow create: if canProxy() && validHistoryProposal(request.resource.data)
+        && request.resource.data.status == 'PENDING' && request.resource.data.createdBy == uid()
+        && request.resource.data.reviewedBy == null && request.resource.data.rejectReason == null
+        && request.resource.data.createdAt == request.time && request.resource.data.updatedAt == request.time;
+      allow update: if resource.data.status == 'PENDING' && request.resource.data.updatedAt == request.time && (
+        (roleIn(['commander']) && request.resource.data.reviewedBy == uid()
+          && ((request.resource.data.status == 'APPROVED' && changed().hasOnly(['status', 'reviewedBy', 'updatedAt']))
+              || (request.resource.data.status == 'REJECTED' && isStr(request.resource.data.rejectReason, 2, 200)
+                  && changed().hasOnly(['status', 'reviewedBy', 'rejectReason', 'updatedAt']))))
+        || ((resource.data.createdBy == uid() || roleIn(['commander'])) && request.resource.data.status == 'CANCELLED'
+            && changed().hasOnly(['status', 'updatedAt'])));
+      allow delete: if false;
+    }
+
+    function validHistoryProposal(d) {
+      return d.keys().hasOnly(['personId', 'personDisplayName', 'year', 'sets', 'deletes', 'summaryText', 'note', 'status',
+          'createdBy', 'reviewedBy', 'rejectReason', 'createdAt', 'updatedAt'])
+        && isStr(d.personId, 1, 64) && isStr(d.personDisplayName, 1, 40) && d.year is int
+        && d.sets is list && d.deletes is list && d.sets.size() + d.deletes.size() >= 1 && d.sets.size() + d.deletes.size() <= 100
+        && isStr(d.summaryText, 1, 500) && isStr(d.note, 0, 200);
+    }
+
+    function validHistory(hid, d) {
+      return d.keys().hasOnly(['personId', 'year', 'leaveType', 'kind', 'days', 'startDate', 'endDate', 'note', 'source', 'createdBy', 'createdAt', 'updatedBy', 'updatedAt'])
+        && d.keys().hasAll(['personId', 'year', 'leaveType', 'kind', 'days', 'startDate', 'endDate', 'note', 'source', 'createdBy', 'createdAt'])
+        && isStr(d.personId, 1, 64) && d.year is int && d.year >= 2000 && d.year <= 2100
+        && d.leaveType in leaveTypes() && isHalf(d.days)
+        && isStr(d.note, 0, 200) && d.source in ['MANUAL', 'IMPORT']
+        && ((d.kind == 'SUMMARY' && hid == 'S_' + d.personId + '_' + string(d.year) + '_' + d.leaveType
+             && d.startDate == null && d.endDate == null)
+        || (d.kind == 'DETAIL' && isYmd(d.startDate) && isYmd(d.endDate) && d.days > 0
+                && (d.startDate.matches('^' + string(d.year) + '-.*')
+                    || (d.leaveType == 'INDIGENOUS' && d.startDate.matches('^' + string(d.year + 1) + '-.*')))
+                && d.startDate <= d.endDate
+                && hid == 'D_' + d.personId + '_' + d.leaveType + '_' + d.startDate + '_' + d.endDate));
+    }
+
+    // ---------- 年度期初額度（與歷史補登分開；手動設定期初慰假僅保留至 2026 年，2027 起僅接受跨年結轉確認或回鍋復歸攜入）----------
+    match /lw_opening_balances/{oid} {
+      allow read: if isStaff() || ownsPerson(resource.data.personId);
+      allow create: if canProxy() && validOpening(oid, request.resource.data) && stamped(request.resource.data)
+        && (request.resource.data.year <= 2026 || request.resource.data.carryInSource in ['CARRYOVER_CONFIRMED', 'TRANSFER_IN'])
+        && (isCommander() || (request.resource.data.status == 'PENDING' && request.resource.data.carryInSource == null
+            && request.resource.data.carryIn == {'compensatory': 0, 'honor': 0, 'advanceDebt': 0}))
+        && carryInBackedByConfirmation(request.resource.data);
+      allow update: if canProxy() && validOpening(oid, request.resource.data) && stamped(request.resource.data)
+        && (request.resource.data.year <= 2026
+            || request.resource.data.carryInSource == 'TRANSFER_IN'
+            || (request.resource.data.carryInSource == 'CARRYOVER_CONFIRMED'
+                && request.resource.data.comfortQuota == resource.data.comfortQuota))
+        && (isCommander() || (request.resource.data.status == 'PENDING' && changed().hasOnly(['comfortQuota', 'status', 'updatedBy', 'updatedAt'])))
+        && carryInBackedByConfirmation(request.resource.data);
+      allow delete: if false;
+    }
+
+    function validOpening(oid, d) {
+      return d.keys().hasOnly(['personId', 'year', 'comfortQuota', 'carryIn', 'carryInSource', 'status', 'updatedBy', 'updatedAt'])
+        && d.keys().hasAll(['personId', 'year', 'comfortQuota', 'carryIn', 'carryInSource', 'status', 'updatedBy', 'updatedAt'])
+        && oid == d.personId + '_' + string(d.year) && d.year is int
+        && isHalf(d.comfortQuota) && d.status in ['APPROVED', 'PENDING', 'REJECTED']
+        && d.carryIn.keys().hasOnly(['compensatory', 'honor', 'advanceDebt'])
+        && isHalf(d.carryIn.compensatory) && isHalf(d.carryIn.honor) && isHalf(d.carryIn.advanceDebt)
+        && d.carryInSource in [null, 'CARRYOVER_CONFIRMED', 'TRANSFER_IN'];
+    }
+
+    // 結轉額度只能來自「已由連長確認」的結轉提案，數字必須完全一致
+    function carryInBackedByConfirmation(d) {
+      return d.carryInSource != 'CARRYOVER_CONFIRMED'
+        || (getAfter(carryPath(d.personId + '_' + string(d.year - 1))).data.status == 'CONFIRMED'
+            && getAfter(carryPath(d.personId + '_' + string(d.year - 1))).data.proposed == d.carryIn);
+    }
+
+    // ---------- 跨年結轉提案 ----------
+    match /lw_carryovers/{cid} {
+      allow read: if isStaff() || ownsPerson(resource.data.personId);
+      allow create: if canProxy() && validCarry(cid, request.resource.data)
+        && request.resource.data.status == 'PROPOSED' && request.resource.data.confirmedBy == null
+        && request.resource.data.proposedBy == uid() && request.resource.data.updatedAt == request.time;
+      // 已退回的提案可由假參／連長修正後重新送出（回到 PROPOSED，等連長確認）
+      allow update: if resource.data.status == 'REJECTED' && canProxy() && validCarry(cid, request.resource.data)
+        && request.resource.data.status == 'PROPOSED' && request.resource.data.confirmedBy == null
+        && changed().hasOnly(['proposed', 'basis', 'proposedBy', 'status', 'confirmedBy', 'updatedAt'])
+        && request.resource.data.proposedBy == uid() && request.resource.data.updatedAt == request.time;
+      allow update: if resource.data.status == 'PROPOSED' && validCarry(cid, request.resource.data) && (
+          (canProxy() && request.resource.data.status == 'PROPOSED'
+            && changed().hasOnly(['proposed', 'basis', 'proposedBy', 'updatedAt'])
+            && request.resource.data.proposedBy == uid() && request.resource.data.updatedAt == request.time)
+          || (isCommander() && request.resource.data.status in ['CONFIRMED', 'REJECTED']
+            && changed().hasOnly(['status', 'confirmedBy', 'updatedAt'])
+            && request.resource.data.confirmedBy == uid() && request.resource.data.updatedAt == request.time));
+      allow delete: if false;
+    }
+
+    function validCarry(cid, d) {
+      return d.keys().hasOnly(['personId', 'fromYear', 'toYear', 'proposed', 'basis', 'status', 'proposedBy', 'confirmedBy', 'updatedAt'])
+        && d.keys().hasAll(['personId', 'fromYear', 'toYear', 'proposed', 'basis', 'status', 'proposedBy', 'confirmedBy', 'updatedAt'])
+        && cid == d.personId + '_' + string(d.fromYear) && d.fromYear is int && d.toYear == d.fromYear + 1
+        && d.proposed.keys().hasOnly(['compensatory', 'honor', 'advanceDebt'])
+        && d.proposed.keys().hasAll(['compensatory', 'honor', 'advanceDebt'])
+        && isHalf(d.proposed.compensatory) && isHalf(d.proposed.honor) && isHalf(d.proposed.advanceDebt)
+        && isStr(d.basis, 1, 200);
+    }
+
+    // ---------- 三級處分（僅連長下達／解除；核准扣 0.5 日恢復提早假可折抵 1 次）----------
+    match /lw_punishments/{id} {
+      allow read: if isStaff() || ownsPerson(resource.data.personId);
+      allow create: if isCommander() && validPunishment(request.resource.data)
+        && request.resource.data.status == 'ACTIVE' && request.resource.data.issuedBy == uid()
+        && request.resource.data.issuedAt == request.time;
+      allow update: if resource.data.status == 'ACTIVE' && validPunishment(request.resource.data) && (
+        (isCommander()
+          && changed().hasOnly(['status', 'liftReason', 'liftedBy', 'liftedAt', 'executedDays', 'remainingCount'])
+          && (request.resource.data.status != 'LIFTED'
+              || (isStr(request.resource.data.liftReason, 2, 200) && request.resource.data.liftedBy == uid()
+                  && request.resource.data.liftedAt == request.time)))
+        || (canFinalApprove() && resource.data.type == 'CANCEL_EARLY_LEAVE' && resource.data.remainingCount >= 1
+            && changed().hasOnly(['remainingCount', 'status'])
+            && request.resource.data.remainingCount == resource.data.remainingCount - 1
+            && request.resource.data.status == (request.resource.data.remainingCount == 0 ? 'COMPLETED' : 'ACTIVE'))
+      );
+      allow delete: if false;
+    }
+
+    function validPunishment(d) {
+      return d.size() == 15
+        && isStr(d.personId, 1, 64) && d.type in ['CONFINEMENT', 'CANCEL_EARLY_LEAVE', 'BAN_NIGHTOUT']
+        && d.status in ['ACTIVE', 'LIFTED', 'COMPLETED'] && isStr(d.reason, 2, 200) && isYmd(d.startDate)
+        && (d.endDate == null || isYmd(d.endDate))
+        && (d.liftReason == null || isStr(d.liftReason, 0, 200))
+        && isStr(d.issuedBy, 1, 64) && d.issuedAt is timestamp
+        && (d.liftedBy == null || isStr(d.liftedBy, 1, 64))
+        && (d.liftedAt == null || d.liftedAt is timestamp)
+        && d.executedDays is int && d.executedDays >= 0
+        && ((d.type == 'CANCEL_EARLY_LEAVE' && d.days == null && d.count is int && d.count >= 1 && d.count <= 52 && d.remainingCount is int && d.remainingCount >= 0)
+            || (d.type != 'CANCEL_EARLY_LEAVE' && d.count == null && d.remainingCount == null && d.days is int && d.days >= 1 && d.days <= 360));
+    }
+
+    // ---------- 每週／月表分梯排表、草稿保密、假別回報、初審剔退、管理者代理複審與連長核定公告 ----------
+    match /lw_weekly_schedules/{sid} {
+      // 草稿（DRAFT）對一般使用者與值星完全遮罩；他人永不可讀此集合
+      allow read: if isStaff()
+        || (isOnDuty() && resource.data.status in ['AWAITING_REPORT', 'PENDING_HR', 'REJECTED_BY_HR', 'PENDING_COMMANDER', 'APPROVED'])
+        || (ownsPerson(resource.data.personId)
+            && resource.data.status in ['AWAITING_REPORT', 'PENDING_HR', 'REJECTED_BY_HR', 'PENDING_COMMANDER', 'APPROVED']);
+      // 排週表（mode == 'LEAVE'）新建僅限假參（hr）操作；排留守（mode == 'STAYBEHIND'）僅限假參／連長編排
+      allow create: if ((request.resource.data.mode == 'LEAVE' && roleIn(['hr', 'commander']))
+            || (request.resource.data.mode == 'STAYBEHIND' && canScheduleStaybehind()))
+        && validScheduleContent(sid, request.resource.data) && validScheduleReview(request.resource.data)
+        && stamped(request.resource.data)
+        && (!('staybehindConflictDecisions' in request.resource.data) || request.resource.data.staybehindConflictDecisions.size() == 0)
+        && (!('proxyFilledByUid' in request.resource.data) || request.resource.data.proxyFilledByUid == uid())
+        && (request.resource.data.status in ['DRAFT', 'AWAITING_REPORT', 'PENDING_HR']
+            || (request.resource.data.status == 'PENDING_COMMANDER' && sid.matches('^CAL_.*') && request.resource.data.reviewedByHrUid == uid()
+                && (request.resource.data.nonRegularDays > 0 || request.resource.data.mode != 'LEAVE' || request.resource.data.restoreEarlyLeave != null))
+            || (request.resource.data.status == 'APPROVED' && canFinalApprove()
+                && (request.resource.data.nonRegularDays > 0 || request.resource.data.mode != 'LEAVE' || request.resource.data.restoreEarlyLeave != null)));
+      // 只改審核狀態欄位（呈報、核定、剔退）時，內容沿用已驗過的原單，只驗審核欄位（省規則運算量，騰出空間給其他檢查）
+      allow update: if validScheduleReview(request.resource.data) && stamped(request.resource.data)
+        && (changed().hasOnly(['status', 'rejectionReason', 'reviewedByHrUid', 'approvedByUid', 'approvalMode',
+              'isCommanderDirectOverride', 'publishedAt', 'revision', 'updatedAt', 'updatedBy'])
+            || validScheduleContent(sid, request.resource.data))
+        && staybehindContentGuard() && staybehindConflictGuard()
+        && (!('proxyFilledByUid' in request.resource.data)
+            || request.resource.data.proxyFilledByUid == resource.data.get('proxyFilledByUid', uid()))
+        && (commanderOverrideSchedule() || dispatchScheduleUpdate(sid, request.resource.data.status) || commanderCancelLeaveDays());
+      // 假參只可移除未呈報草稿。退回、已公告或其他狀態的整單清除限定連長。
+      allow delete: if (roleIn(['hr', 'commander']) && resource.data.status == 'DRAFT'
+          && resource.data.get('rejectionReason', null) == null && resource.data.get('publishedAt', null) == null)
+        || (isCommander() && clearedProjections(sid, 'WS_' + sid));
+    }
+
+    // 排表人留名（追責任）：與週表同一批寫入；只能蓋自己的帳號，姓名以公開名冊為準、不可冒名
+    match /lw_schedule_authors/{sid} {
+      allow read: if isStaff();
+      allow create, update: if canProxy()
+        && request.resource.data.keys().hasOnly(['uid', 'name', 'at']) && request.resource.data.size() == 3
+        && request.resource.data.uid == uid() && request.resource.data.at == request.time
+        && request.resource.data.name == get(/databases/$(database)/documents/lw_public_roster/$(acct().personId)).data.personDisplayName;
+      allow delete: if isCommander();
+    }
+
+    // 排留守（含留守日期、日數、原因）之新建與內容修改僅限假參／連長；其他幹部只能做審核狀態欄位變更（初審剔退、代理複審）
+    function canScheduleStaybehind() { return roleIn(['hr', 'commander']); }
+    function staybehindContentGuard() {
+      return (request.resource.data.mode != 'STAYBEHIND' && resource.data.mode != 'STAYBEHIND')
+        || canScheduleStaybehind()
+        || changed().hasOnly(['status', 'rejectionReason', 'reviewedByHrUid', 'approvedByUid', 'approvalMode',
+             'isCommanderDirectOverride', 'publishedAt', 'revision', 'updatedAt', 'updatedBy']);
+    }
+
+    // 排休與留守衝突：「保留休假／改為留守」逐筆決定僅限連長於核定時寫入；含衝突之留守僅連長可核定且須全部決定
+    function staybehindConflictGuard() {
+      let d = request.resource.data;
+      return d.mode != 'STAYBEHIND'
+        || (d.get('staybehindConflicts', []).size() == 0 && d.get('staybehindConflictDecisions', {}).size() == 0)
+        || (acct().role == 'commander'
+            && (d.status != 'APPROVED' || d.staybehindConflictDecisions.size() == d.staybehindConflicts.size()))
+        || (d.status != 'APPROVED'
+            && d.get('staybehindConflictDecisions', {}) == resource.data.get('staybehindConflictDecisions', {}));
+    }
+
+    // 排休日被連長核定留守「改為留守」：被取消日期清單（staybehindCancelledDates）僅連長可寫（扣假退回存摺）。
+    // 為守住每次請求 1000 運算式上限，只在非連長可走的分支檢查「未變動」；連長專用分支另行驗證型別。
+    function cancelUnchanged() {
+      return request.resource.data.get('staybehindCancelledDates', {}) == resource.data.get('staybehindCancelledDates', {})
+        && resource.data.get('voidedByCommander', false) == false && !('voidedByCommander' in request.resource.data);
+    }
+    // 連長最高權限：任何階段（含已核定）整張作廢（不可再重送），或把已核定退回「待連長複審」
+    function commanderOverrideSchedule() {
+      let d = request.resource.data;
+      return d.approvedByUid == null && (d.status == 'REJECTED_BY_HR' || resource.data.status == 'APPROVED')
+        && acct().role == 'commander' && d.approvalMode == null
+        // 整張作廢（voidedByCommander），或把已核定踢退回使用者重填（只有連長能退已核定）
+        && ((d.status == 'REJECTED_BY_HR' && isStr(d.rejectionReason, 2, 200)
+             && (d.get('voidedByCommander', false) == true || resource.data.status == 'APPROVED'))
+            || (resource.data.status == 'APPROVED' && !('voidedByCommander' in d)
+                && (d.status == 'PENDING_COMMANDER'
+                  || (d.status == 'DRAFT' && acct().disabled == false && isStr(d.rejectionReason, 2, 200)
+                    && changed().hasOnly(['status', 'rejectionReason', 'reviewedByHrUid', 'approvedByUid', 'approvalMode',
+                      'isCommanderDirectOverride', 'revision', 'updatedBy', 'updatedAt'])))));
+    }
+    function commanderCancelLeaveDays() {
+      let d = request.resource.data;
+      return acct().role == 'commander' && d.mode == 'LEAVE' && d.status == resource.data.status
+        && changed().hasOnly(['staybehindCancelledDates', 'revision', 'updatedAt', 'updatedBy'])
+        && (!('staybehindCancelledDates' in d) || (d.staybehindCancelledDates is map && d.staybehindCancelledDates.size() <= 62))
+        && d.revision == resource.data.revision + 1;
+    }
+
+    function dispatchScheduleUpdate(sid, st) {
+      return st == 'APPROVED' ? finalApproveSchedule(sid)
+        : (st in ['PENDING_COMMANDER', 'REJECTED_BY_HR'] ? (initialReviewSchedule(sid) || commanderMicroAdjustSchedule())
+          : (proxyEditSchedule() || memberReportSchedule()));
+    }
+
+    function validScheduleContent(sid, d) {
+      // 31 個必要欄位＋選填欄位（以集合交集計數，節省規則運算量）
+      let optCount = d.keys().toSet().intersection(['batchLabel', 'staybehindDates', 'publishedAt', 'staybehindConflicts',
+        'staybehindConflictDecisions', 'proxyFilledByUid', 'staybehindCancelledDates', 'voidedByCommander', 'headHalfDay'].toSet()).size();
+      return d.size() == 31 + optCount
+        && (sid == d.weekStart + '_' + d.personId || sid.matches('^CAL_[A-Za-z0-9_-]{3,88}$'))
+        && isYmd(d.weekStart)
+        && d.year is int && d.year >= 2000 && d.year <= 2100 && isStr(d.personId, 1, 64)
+        && isStr(d.personDisplayName, 1, 40) && isStr(d.department, 1, 20)
+        && d.rankTier in ['OFFICER', 'NCO', 'ENLISTED'] && d.mode in ['LEAVE', 'STAYBEHIND']
+        && (d.leaveStartDate == null || isYmd(d.leaveStartDate))
+        && (d.leaveEndDate == null || isYmd(d.leaveEndDate))
+        && (!('batchLabel' in d) || isStr(d.batchLabel, 0, 40))
+        // 放假多請半天：只能是「是／否」，且只有排休能有
+        && (!('headHalfDay' in d) || (d.headHalfDay is bool && d.mode == 'LEAVE'))
+        && isHalf(d.scheduledDays) && isHalf(d.regularHolidayDays) && isHalf(d.nonRegularDays)
+        && isHalf(d.staybehindDays)
+        && (!('staybehindDates' in d) || d.staybehindDates is list)
+        && (!('staybehindConflicts' in d) || (d.mode == 'STAYBEHIND' && d.staybehindConflicts is list && d.staybehindConflicts.size() <= 62))
+        && (!('staybehindConflictDecisions' in d) || (d.mode == 'STAYBEHIND' && d.staybehindConflictDecisions is map))
+        // 排留守紀錄（含換班後仍為留守者）：日期不重複且日數＝日期數；換班改為休假者不適用
+        && (!sid.matches('^CAL_SB_.*') || d.mode != 'STAYBEHIND' || ('staybehindDates' in d
+            && d.staybehindDates.size() + ('staybehindConflicts' in d ? d.staybehindConflicts.size() : 0) >= 1
+            && d.staybehindDates.toSet().size() == d.staybehindDates.size()
+            && d.staybehindDays == d.staybehindDates.size()))
+        && isStr(d.staybehindReason, 0, 100)
+        && d.confinementApplied is bool && d.cancelEarlyLeaveApplied is bool
+        && (d.restoreEarlyLeave == null || (d.restoreEarlyLeave is map
+            && d.restoreEarlyLeave.leaveType in ['COMPENSATORY', 'COMFORT', 'HONOR', 'ADVANCE']
+            && d.restoreEarlyLeave.days == 0.5 && isStr(d.restoreEarlyLeave.reason, 0, 200)))
+        && d.allocations is list
+        // 假參批次代填假別之標記（僅排休；代填≠核定）
+        && (!('proxyFilledByUid' in d) || (d.mode == 'LEAVE' && isStr(d.proxyFilledByUid, 1, 64)))
+        && (d.startAt == null || isStr(d.startAt, 19, 32))
+        && (d.endAt == null || isStr(d.endAt, 19, 32))
+        && (d.dutyDeputyId == null || isStr(d.dutyDeputyId, 1, 64))
+        && isStr(d.taskNote, 0, 200);
+    }
+    // 審核狀態欄位（每次寫入都驗）
+    function validScheduleReview(d) {
+      return d.status in ['DRAFT', 'AWAITING_REPORT', 'PENDING_HR', 'REJECTED_BY_HR', 'PENDING_COMMANDER', 'APPROVED']
+        && (d.rejectionReason == null || isStr(d.rejectionReason, 2, 200))
+        && (d.reviewedByHrUid == null || isStr(d.reviewedByHrUid, 1, 64))
+        && (d.approvedByUid == null || isStr(d.approvedByUid, 1, 64))
+        && (d.approvalMode == null || d.approvalMode in ['COMMANDER', 'COMMANDER_DIRECT_OVERRIDE', 'DELEGATE_MANAGER'])
+        && d.isCommanderDirectOverride is bool
+        && (!('publishedAt' in d) || d.publishedAt == null || isStr(d.publishedAt, 10, 40))
+        && d.revision is int && d.revision >= 1;
+    }
+
+    function memberReportSchedule() {
+      return ownsPerson(resource.data.personId) && resource.data.get('voidedByCommander', false) == false
+        && (resource.data.status in ['AWAITING_REPORT', 'REJECTED_BY_HR']
+            || (resource.data.status in ['PENDING_HR', 'PENDING_COMMANDER', 'APPROVED'] && resource.data.nonRegularDays > 0
+                && resource.data.allocations.size() == 0))
+        && request.resource.data.status == 'PENDING_HR' && request.resource.data.rejectionReason == null
+        && changed().hasOnly(['allocations', 'restoreEarlyLeave', 'dutyDeputyId', 'startAt', 'endAt', 'status', 'rejectionReason', 'updatedAt', 'updatedBy']);
+    }
+
+    function proxyEditSchedule() {
+      return canProxy() && cancelUnchanged() && request.resource.data.status in ['DRAFT', 'AWAITING_REPORT', 'PENDING_HR']
+        && request.resource.data.approvedByUid == null && request.resource.data.approvalMode == null
+        // 已核定的單只有連長能退；其他人只能代填「已核定但逾期未回報假別」者（無假別 → 送初審）
+        && (resource.data.status != 'APPROVED' || acct().role == 'commander'
+            || (request.resource.data.status == 'PENDING_HR' && resource.data.allocations.size() == 0
+                && request.resource.data.allocations.size() > 0));
+    }
+
+    function commanderMicroAdjustSchedule() {
+      return canFinalApprove() && resource.data.status == 'PENDING_COMMANDER'
+        && request.resource.data.status == 'PENDING_COMMANDER';
+    }
+
+    function initialReviewSchedule(sid) {
+      return isStaff() && cancelUnchanged() && (
+        (request.resource.data.status == 'PENDING_COMMANDER' && request.resource.data.reviewedByHrUid == uid()
+          && resource.data.status in ['DRAFT', 'PENDING_HR', 'AWAITING_REPORT', 'REJECTED_BY_HR']
+          // 只含例假的排休（不扣假、無扣 0.5 日恢復提早假）本來就放，不可送連長
+          && (request.resource.data.nonRegularDays > 0 ? (sid.matches('^CAL_.*') || request.resource.data.allocations.size() > 0)
+              : (request.resource.data.mode != 'LEAVE' || request.resource.data.restoreEarlyLeave != null)))
+        || (request.resource.data.status == 'REJECTED_BY_HR' && isStr(request.resource.data.rejectionReason, 2, 200)
+            && request.resource.data.approvedByUid == null && request.resource.data.approvalMode == null
+            && (resource.data.status != 'APPROVED' || acct().role == 'commander'))
+      );
+    }
+
+    function finalApproveSchedule(sid) {
+      let d = request.resource.data;
+      let isCmd = acct().role == 'commander';
+      return canFinalApprove() && d.status == 'APPROVED' && d.approvedByUid == uid()
+        // 只含例假的排休不可核定；已核定者（含換班改休假）重新核定不受影響
+        && (resource.data.status == 'APPROVED' || (d.nonRegularDays > 0 ? (sid.matches('^CAL_.*') || d.allocations.size() > 0)
+            : (d.mode != 'LEAVE' || d.restoreEarlyLeave != null)))
+        && ((isCmd && d.approvalMode == 'COMMANDER' && resource.data.status in ['PENDING_COMMANDER', 'APPROVED'] && d.isCommanderDirectOverride == false)
+            || (isCmd && d.approvalMode == 'COMMANDER_DIRECT_OVERRIDE' && d.isCommanderDirectOverride == true)
+            || (!isCmd && d.approvalMode == 'DELEGATE_MANAGER' && cancelUnchanged()
+                && resource.data.status in ['PENDING_COMMANDER', 'APPROVED'] && d.isCommanderDirectOverride == false));
+    }
+
+    // ---------- 正式假單（由複審核准寫入，退件／取消時更新狀態；值星僅可檢視外散／外宿名單，不可讀他人病事假）----------
+    // 榮譽假只能使用已核定或已確認結轉的額度。撤銷、退件不受舊錯帳阻擋。
+    // 可用額度＝期初（已核定或已確認結轉）＋連長核給的榮譽假池（lw_honor_pools）
+    // 有核給（或期初）才能用；用超的日數存摺自動改記預假（欠部隊）
+    function honorBacked(personId, year, days) {
+      let key = personId + '_' + string(year);
+      let pool = exists(honorPoolPath(key)) ? get(honorPoolPath(key)).data.grantedDays : 0;
+      return days == 0 || pool >= 0.5 || openingHonorBacked(key, 0.5, pool);
+    }
+    function openingHonorBacked(key, need, pool) {
+      let op = get(openingPath(key)).data;
+      return (op.status == 'APPROVED' || op.carryInSource == 'CARRYOVER_CONFIRMED')
+        && op.carryIn.honor >= need && op.carryIn.honor + pool >= 0.5;
+    }
+    // 產假、產檢假、生理假限女性；陪產檢及陪產假限男性（依名冊性別，未核定者看申報資料）
+    function genderLeaveOk(d) {
+      let p = get(personPath(d.personId)).data;
+      let prof = p.get('approvedProfile', null) != null ? p.approvedProfile : p.get('submittedProfile', {});
+      let g = prof.get('gender', '');
+      return (!(d.leaveType in ['MATERNITY', 'PRENATAL', 'MENSTRUAL']) || g == 'FEMALE')
+        && (d.leaveType != 'PATERNITY' || g == 'MALE');
+    }
+    function requestHonorBacked(d) {
+      let offset = d.punishmentOffset != null && d.punishmentOffset.deductLeaveType == 'HONOR';
+      return (d.leaveType != 'HONOR' && !offset)
+        || honorBacked(d.personId, d.year, (d.leaveType == 'HONOR' ? d.days : 0) + (offset ? 0.5 : 0.0));
+    }
+
+    match /lw_leave_records/{id} {
+      allow read: if isStaff() || ownsPerson(resource.data.personId)
+        || (isOnDuty() && resource.data.leaveType in ['NIGHT_PASS', 'NIGHT_STAY']);
+      allow create: if canFinalApprove() && validLeaveRecord(request.resource.data) && stamped(request.resource.data);
+      allow update: if validLeaveRecord(request.resource.data) && stamped(request.resource.data)
+        && (canFinalApprove()
+            || (isStaff() && resource.data.status != 'APPROVED' && request.resource.data.status in ['CANCELLED', 'REJECTED_BY_HR']
+                && changed().hasOnly(['status', 'revision', 'updatedAt', 'updatedBy'])));
+      allow delete: if isCommander() && (
+        (resource.data.get('sourceScheduleId', null) is string && resource.data.get('sourceRequestId', null) == null
+          && removedSchedule(resource.data.sourceScheduleId, resource.data.personId))
+        || (resource.data.get('sourceRequestId', null) is string && resource.data.get('sourceScheduleId', null) == null
+          && removedRequest(resource.data.sourceRequestId, resource.data.personId)));
+    }
+
+    function validLeaveRecord(d) {
+      let optCount = ('sourceScheduleId' in d ? 1 : 0) + ('ritualNoticeYear' in d ? 1 : 0)
+        + ('ritualRelation' in d ? 1 : 0) + ('ritualTribe' in d ? 1 : 0) + ('ritualName' in d ? 1 : 0)
+        + ('fractionalHours' in d ? 1 : 0) + ('sourceRequestId' in d ? 1 : 0);
+      return d.size() == 10 + optCount && isStr(d.personId, 1, 64)
+        && (d.status != 'APPROVED' || d.leaveType != 'HONOR' || honorBacked(d.personId, d.year, d.days))
+        && d.year is int && d.year >= 2000 && d.year <= 2100
+        && d.leaveType in leaveTypes() && isStr(d.startAt, 19, 32) && isStr(d.endAt, 19, 32)
+        && isHalf(d.days) && d.status in ['PENDING', 'APPROVED', 'REJECTED_BY_HR', 'CANCELLED']
+        && d.revision is int && d.revision >= 1
+        && (!('sourceScheduleId' in d) || d.sourceScheduleId == null || isStr(d.sourceScheduleId, 1, 96))
+        && (!('ritualNoticeYear' in d) || d.ritualNoticeYear == null || (d.ritualNoticeYear is int && d.ritualNoticeYear >= 2000 && d.ritualNoticeYear <= 2100))
+        && (!('ritualRelation' in d) || d.ritualRelation == null || d.ritualRelation in ['SELF', 'PARENT', 'SPOUSE'])
+        && (!('ritualTribe' in d) || d.ritualTribe == null || isStr(d.ritualTribe, 1, 20))
+        && (!('ritualName' in d) || d.ritualName == null || isStr(d.ritualName, 1, 120))
+        && (!('fractionalHours' in d) || (isHalf(d.fractionalHours) && d.fractionalHours <= 8))
+        && (!('sourceRequestId' in d) || d.sourceRequestId == null || isStr(d.sourceRequestId, 1, 96));
+    }
+
+    // ---------- Phase 3：平日請假／外散宿／結訓假與 >= 7.0 日營長批示兩段鎖 ----------
+    match /lw_leave_requests/{reqId} {
+      allow read: if isStaff() || ownsPerson(resource.data.personId)
+        || (isOnDuty() && resource.data.status == 'APPROVED' && resource.data.leaveType in ['NIGHT_PASS', 'NIGHT_STAY']);
+      allow create: if (request.resource.data.days > 0 || request.resource.data.fractionalHours > 0)
+        && validLeaveRequest(request.resource.data) && stamped(request.resource.data)
+        && requestHonorBacked(request.resource.data) && genderLeaveOk(request.resource.data)
+        && !(request.resource.data.leaveType in ['NIGHT_PASS', 'NIGHT_STAY'])
+        && (ownsPerson(request.resource.data.personId) || canProxy())
+        && get(personPath(request.resource.data.personId)).data.employmentStatus == 'ACTIVE'
+        && get(personPath(request.resource.data.personId)).data.mustRefillBalancesOnReturn == false
+        && request.resource.data.status == 'PENDING_HR'
+        && request.resource.data.approvedByUid == null && request.resource.data.approvalMode == null
+        && request.resource.data.overrideToAdvance == false;
+      // 申請內容建立時已完整驗證，審核只能變更流程欄位，不能換人、改假別或天數。
+      allow update: if changed().hasOnly(['status', 'rejectionReason', 'reviewedByHrUid', 'approvedByUid',
+          'approvalMode', 'approvedAt', 'revision', 'battalionMemoChecked', 'battalionApprovalNote',
+          'forwardedToBattalionByUid', 'forwardedToBattalionAt', 'overrideToAdvance', 'updatedBy', 'updatedAt'])
+        && request.resource.data.revision == resource.data.revision + 1
+        && validReviewFields(request.resource.data) && stamped(request.resource.data)
+        && (request.resource.data.status in ['CANCELLED', 'REJECTED_BY_HR']
+            || (resource.data.status == 'APPROVED' && request.resource.data.status == 'PENDING_COMMANDER' && isCommander())
+            || ((resource.data.days > 0 || resource.data.fractionalHours > 0) && requestHonorBacked(request.resource.data)))
+        && dispatchLeaveRequestUpdate();
+      allow delete: if isCommander() && clearedProjections('LR_' + reqId, 'LR_' + reqId);
+    }
+
+    function validLeaveRequest(d) {
+      // 婚、喪、產、產檢、陪產另帶事件日期與喪假親屬關係（多 2 欄）；其他假別維持 40 欄
+      return (d.size() == 40 || (d.size() == 42 && validEventLeave(d)))
+        && isStr(d.personId, 1, 64) && isStr(d.personDisplayName, 1, 40) && isStr(d.department, 1, 20)
+        && d.rankTier in ['OFFICER', 'NCO', 'ENLISTED']
+        && d.year is int && d.year >= 2000 && d.year <= 2100
+        && d.leaveType in leaveTypes()
+        && isYmd(d.startDate) && isYmd(d.endDate) && d.startDate <= d.endDate
+        && isStr(d.startAt, 19, 32) && isStr(d.endAt, 19, 32)
+        && isHalf(d.days) && isHalf(d.fractionalHours) && d.fractionalHours <= 8
+        && isStr(d.reason, 0, 300)
+        && (d.dutyDeputyId == null || (isStr(d.dutyDeputyId, 1, 64) && d.dutyDeputyId != d.personId))
+        && (d.dutyDeputyDisplayName == null || isStr(d.dutyDeputyDisplayName, 1, 40))
+        && d.cancelEarlyLeaveApplied is bool && d.confinementUnexecutedWarning is bool
+        && (d.punishmentOffset == null || (d.punishmentOffset is map
+            && d.punishmentOffset.targetPunishmentType in ['CANCEL_EARLY_LEAVE', 'BAN_NIGHTOUT']
+            && d.punishmentOffset.deductLeaveType in ['COMPENSATORY', 'COMFORT', 'HONOR', 'ADVANCE']
+            && d.punishmentOffset.days == 0.5 && isStr(d.punishmentOffset.reason, 0, 200)))
+        && (d.trainingEndDate == null || isYmd(d.trainingEndDate))
+        && isHalf(d.eatenHolidayDays)
+        && (d.ritualRelation == null || d.ritualRelation in ['SELF', 'PARENT', 'SPOUSE'])
+        && (d.ritualTribe == null || isStr(d.ritualTribe, 1, 20))
+        && (d.ritualName == null || isStr(d.ritualName, 1, 120))
+        && (d.ritualNoticeYear == null || (d.ritualNoticeYear is int && d.ritualNoticeYear >= 2000 && d.ritualNoticeYear <= 2100))
+        && isHalf(d.continuousAwayDays) && d.requiresBattalionApproval is bool
+        && validReviewFields(d);
+    }
+    function validEventLeave(d) {
+      return d.leaveType in ['MARRIAGE', 'BEREAVEMENT', 'MATERNITY', 'PRENATAL', 'PATERNITY']
+        && isYmd(d.eventDate)
+        && (d.leaveType == 'BEREAVEMENT'
+            ? d.eventRelation in ['PARENT_SPOUSE', 'STEP_INLAW_CHILD', 'GRAND_SIBLING']
+            : d.eventRelation == null);
+    }
+    function validReviewFields(d) {
+      return d.battalionMemoChecked is bool
+        && (d.battalionApprovalNote == null || isStr(d.battalionApprovalNote, 2, 200))
+        && (d.forwardedToBattalionByUid == null || isStr(d.forwardedToBattalionByUid, 1, 64))
+        && (d.forwardedToBattalionAt == null || isStr(d.forwardedToBattalionAt, 10, 40))
+        && d.overrideToAdvance is bool
+        && d.status in ['PENDING_HR', 'REJECTED_BY_HR', 'PENDING_COMMANDER', 'AWAITING_BATTALION', 'APPROVED', 'CANCELLED']
+        && (d.rejectionReason == null || isStr(d.rejectionReason, 2, 200))
+        && (d.reviewedByHrUid == null || isStr(d.reviewedByHrUid, 1, 64))
+        && (d.approvedByUid == null || isStr(d.approvedByUid, 1, 64))
+        && (d.approvalMode == null || d.approvalMode in ['COMMANDER', 'COMMANDER_DIRECT_OVERRIDE', 'DELEGATE_MANAGER'])
+        && (d.approvedAt == null || isStr(d.approvedAt, 10, 40))
+        && d.revision is int && d.revision >= 1;
+    }
+
+    function dispatchLeaveRequestUpdate() {
+      let d = request.resource.data;
+      return d.status == 'CANCELLED'
+        ? ((ownsPerson(resource.data.personId) && resource.data.status != 'APPROVED') || (isCommander() && d.approvedByUid == null))
+        : (d.status == 'PENDING_COMMANDER'
+          ? ((isStaff() && resource.data.status in ['PENDING_HR', 'REJECTED_BY_HR']
+             && d.reviewedByHrUid == uid() && (!d.requiresBattalionApproval || d.battalionMemoChecked == true))
+             || (isCommander() && resource.data.status == 'APPROVED' && d.approvedByUid == null))
+          : (d.status == 'REJECTED_BY_HR'
+            ? (isStaff() && isStr(d.rejectionReason, 2, 200) && d.approvedByUid == null
+               && (resource.data.status != 'APPROVED' || isCommander()))
+            : (d.status == 'AWAITING_BATTALION'
+              ? (roleIn(['commander', 'manager']) && d.requiresBattalionApproval == true
+                 && d.battalionMemoChecked == true && d.forwardedToBattalionByUid == uid() && d.approvedByUid == null)
+              : (d.status == 'APPROVED' ? finalApproveLeaveRequestRule()
+                // 連長退回上一動：待連長複審／呈營長中 → 待假參初審
+                : (d.status == 'PENDING_HR' && isCommander() && d.approvedByUid == null
+                   && resource.data.status in ['PENDING_COMMANDER', 'AWAITING_BATTALION'])))));
+    }
+
+    function finalApproveLeaveRequestRule() {
+      let d = request.resource.data;
+      return d.requiresBattalionApproval
+        ? (isCommander() && resource.data.status == 'AWAITING_BATTALION'
+           && isStr(d.battalionApprovalNote, 2, 200) && d.approvedByUid == uid() && d.approvalMode == 'COMMANDER')
+        : (canFinalApprove() && d.approvedByUid == uid()
+           && (isCommander() || (resource.data.status == 'PENDING_COMMANDER'
+               && d.approvalMode == 'DELEGATE_MANAGER' && d.overrideToAdvance == false)));
+    }
+
+    // ---------- Phase 3：月底零碎假時池結算（冪等單次寫入，防重複扣假）----------
+    match /lw_fractional_settlements/{fsId} {
+      allow read: if isStaff() || ownsPerson(resource.data.personId);
+      allow create: if canFinalApprove() && validFractionalSettlement(fsId, request.resource.data)
+        && request.resource.data.settledByUid == uid() && stamped(request.resource.data);
+      allow update, delete: if false;
+    }
+
+    function validFractionalSettlement(fsId, d) {
+      return d.size() == 16
+        && fsId == d.personId + '_' + d.yearMonth + '_' + d.leaveType
+        && isStr(d.personId, 1, 64) && isStr(d.personDisplayName, 1, 40)
+        && d.yearMonth is string && d.yearMonth.matches('^[0-9]{4}-[0-9]{2}$')
+        && d.year is int && d.year >= 2000 && d.year <= 2100
+        && d.leaveType in leaveTypes()
+        && isHalf(d.carryInHours) && isHalf(d.addedHours) && isHalf(d.totalHours)
+        && isHalf(d.settledDays) && isHalf(d.carryOutHours) && d.carryOutHours < 4
+        && d.yearEndResetApplied is bool
+        && (d.leaveRecordId == null || isStr(d.leaveRecordId, 1, 96))
+        && isStr(d.settledByUid, 1, 64) && isStr(d.settledAt, 10, 40);
+    }
+
+    // ---------- Phase 3：人員調出（離職）／離退（退伍）結算存檔 ＆ 回鍋復歸攜入假數重填 ----------
+    match /lw_separations/{sepId} {
+      allow read: if isStaff() || ownsPerson(resource.data.personId);
+      allow create: if canProxy() && validSeparation(sepId, request.resource.data)
+        && request.resource.data.status == 'PENDING_COMMANDER'
+        && request.resource.data.initiatedByUid == uid()
+        && request.resource.data.approvedByCommanderUid == null
+        && stamped(request.resource.data);
+      allow update: if validSeparation(sepId, request.resource.data) && stamped(request.resource.data) && (
+        (canProxy() && resource.data.status in ['PENDING_COMMANDER', 'REJECTED']
+          && request.resource.data.status == 'PENDING_COMMANDER' && request.resource.data.approvedByCommanderUid == null)
+        || (isCommander() && resource.data.status == 'PENDING_COMMANDER'
+          && request.resource.data.status == 'APPROVED' && request.resource.data.approvedByCommanderUid == uid()
+          && (request.resource.data.separationType != 'DISCHARGED' || !request.resource.data.hasDebtWarning || request.resource.data.debtConfirmedByCommander == true))
+        || (isCommander() && resource.data.status == 'PENDING_COMMANDER'
+          && request.resource.data.status == 'REJECTED' && isStr(request.resource.data.rejectionReason, 2, 200))
+      );
+      allow delete: if false;
+    }
+
+    function validSeparation(sepId, d) {
+      return d.size() == 20
+        && d.settlementId == sepId && isStr(d.personId, 1, 64)
+        && isStr(d.personDisplayName, 1, 40) && isStr(d.department, 1, 20)
+        && d.separationType in ['TRANSFERRED_OUT', 'DISCHARGED']
+        && isYmd(d.effectiveDate) && isStr(d.note, 0, 300)
+        && d.finalBalancesSnapshot is map && d.finalBalancesSnapshot.size() == 7
+        && isHalf(d.fractionalClearedHours) && isHalf(d.fractionalSettledDays)
+        && d.hasDebtWarning is bool && d.debtConfirmedByCommander is bool
+        && d.status in ['PENDING_COMMANDER', 'APPROVED', 'REJECTED']
+        && (d.rejectionReason == null || isStr(d.rejectionReason, 2, 200))
+        && isStr(d.initiatedByUid, 1, 64) && isStr(d.initiatedAt, 10, 40)
+        && (d.approvedByCommanderUid == null || isStr(d.approvedByCommanderUid, 1, 64))
+        && (d.approvedAt == null || isStr(d.approvedAt, 10, 40));
+    }
+
+    match /lw_return_refills/{pid} {
+      allow read: if isStaff() || ownsPerson(pid);
+      allow create, update: if validReturnRefill(pid, request.resource.data) && stamped(request.resource.data)
+        && get(personPath(pid)).data.employmentStatus != 'ARCHIVED_DISCHARGED'
+        && (
+          ((canProxy() || ownsPerson(pid)) && request.resource.data.status == 'PENDING_HR'
+            && request.resource.data.submittedByUid == uid() && request.resource.data.approvedByCommanderUid == null)
+          || (isStaff() && resource != null && resource.data.status == 'PENDING_HR'
+            && request.resource.data.reviewedByHrUid == uid()
+            && ((request.resource.data.status == 'PENDING_COMMANDER' && request.resource.data.rejectionReason == null)
+                || (request.resource.data.status == 'REJECTED_BY_HR' && isStr(request.resource.data.rejectionReason, 2, 200))))
+          || (isCommander() && resource != null && request.resource.data.status == 'APPROVED'
+            && request.resource.data.approvedByCommanderUid == uid())
+        );
+      allow delete: if false;
+    }
+
+    function validReturnRefill(pid, d) {
+      return d.size() == 16
+        && d.personId == pid && isStr(d.personDisplayName, 1, 40) && isStr(d.department, 1, 20)
+        && isYmd(d.returnDate) && d.year is int && d.year >= 2000 && d.year <= 2100
+        && isHalf(d.comfortQuota)
+        && d.carryIn is map && d.carryIn.size() == 3
+        && isHalf(d.carryIn.compensatory) && isHalf(d.carryIn.honor) && isHalf(d.carryIn.advanceDebt)
+        && isStr(d.note, 0, 300)
+        && d.status in ['PENDING_HR', 'REJECTED_BY_HR', 'PENDING_COMMANDER', 'APPROVED']
+        && (d.rejectionReason == null || isStr(d.rejectionReason, 2, 200))
+        && isStr(d.submittedByUid, 1, 64)
+        && (d.reviewedByHrUid == null || isStr(d.reviewedByHrUid, 1, 64))
+        && (d.approvedByCommanderUid == null || isStr(d.approvedByCommanderUid, 1, 64))
+        && (d.approvedAt == null || isStr(d.approvedAt, 10, 40));
+    }
+
+    // ---------- Phase 3：換班／換假（雙方確認 -> 假參初審 -> 連長核定才更新）----------
+    match /lw_swap_requests/{swapId} {
+      allow read: if isStaff() || isOnDuty() || ownsPerson(resource.data.requesterPersonId) || ownsPerson(resource.data.targetPersonId);
+      allow create: if validSwapRequest(request.resource.data) && stamped(request.resource.data)
+        && ownsPerson(request.resource.data.requesterPersonId)
+        && request.resource.data.requesterPersonId != request.resource.data.targetPersonId
+        && request.resource.data.status == 'AWAITING_COUNTERPARTY'
+        && request.resource.data.requesterConfirmed == true
+        && request.resource.data.counterpartyConfirmedByUid == null
+        && request.resource.data.reviewedByHrUid == null
+        && request.resource.data.approvedByUid == null;
+      allow update: if swapUpdateOk(request.resource.data.status) && validSwapRequest(request.resource.data) && stamped(request.resource.data);
+      allow delete: if false;
+    }
+
+    // 換班／代班（交易式）：先依「改成什麼狀態」分流，避免每次把所有分支都算一遍
+    function swapParty() { return ownsPerson(resource.data.requesterPersonId) || ownsPerson(resource.data.targetPersonId); }
+    function swapUpdateOk(to) {
+      let from = resource.data.status;
+      let n = request.resource.data;
+      return (to == 'APPROVED' && from == 'PENDING_COMMANDER' && canFinalApprove()
+          && resource.data.counterpartyConfirmedByUid != null
+          && (resource.data.reviewedByHrUid != null || resource.data.get('requesterConfirmed', false) == true)
+          && n.approvedByUid == uid())
+        || (to == 'PENDING_COMMANDER' && from == 'AWAITING_COUNTERPARTY'
+          && resource.data.get('requesterConfirmed', true) == true && resource.data.counterpartyConfirmedByUid != null
+          && n.requesterConfirmed == true
+          && changed().hasOnly(['status', 'requesterConfirmed', 'revision', 'updatedBy', 'updatedAt']) && swapParty())
+        || (to == 'PENDING_COMMANDER' && from == 'PENDING_HR' && resource.data.counterpartyConfirmedByUid != null
+          && n.reviewedByHrUid == uid() && n.rejectionReason == null && isStaff())
+        || (to == 'REJECTED_BY_HR' && from == 'PENDING_HR' && resource.data.counterpartyConfirmedByUid != null
+          && n.reviewedByHrUid == uid() && isStr(n.rejectionReason, 2, 200) && isStaff())
+        || (to == 'DECLINED_BY_COUNTERPARTY' && from == 'AWAITING_COUNTERPARTY' && ownsPerson(resource.data.targetPersonId))
+        // 交易中：乙方確認／取消確認（已送連長可取消確認退回交易中）
+        || (to == 'AWAITING_COUNTERPARTY' && (from == 'AWAITING_COUNTERPARTY' || from == 'PENDING_COMMANDER')
+          && changed().hasOnly(['status', 'counterpartyConfirmedByUid', 'counterpartyConfirmedAt', 'rejectionReason', 'requesterConfirmed', 'revision', 'updatedBy', 'updatedAt'])
+          && n.requesterConfirmed == resource.data.get('requesterConfirmed', true)
+          && ((n.counterpartyConfirmedByUid == uid() && n.counterpartyConfirmedAt != null && from == 'AWAITING_COUNTERPARTY')
+              || (n.counterpartyConfirmedByUid == null && n.counterpartyConfirmedAt == null))
+          && ownsPerson(resource.data.targetPersonId))
+        // 交易中：甲方確認／取消確認
+        || (to == 'AWAITING_COUNTERPARTY' && (from == 'AWAITING_COUNTERPARTY' || from == 'PENDING_COMMANDER')
+          && changed().hasOnly(['status', 'requesterConfirmed', 'rejectionReason', 'revision', 'updatedBy', 'updatedAt'])
+          && n.requesterConfirmed is bool && (n.requesterConfirmed == false || from == 'AWAITING_COUNTERPARTY')
+          && ownsPerson(resource.data.requesterPersonId))
+        // 撤銷：未核定交易由甲、乙或連長撤銷；甲方可收掉已結束的單
+        || (to == 'CANCELLED' && from in ['AWAITING_COUNTERPARTY', 'PENDING_HR', 'PENDING_COMMANDER']
+          && changed().hasOnly(['status', 'rejectionReason', 'requesterConfirmed', 'revision', 'updatedBy', 'updatedAt'])
+          && (isCommander() || swapParty()))
+        || (to == 'CANCELLED' && from != 'APPROVED' && ownsPerson(resource.data.requesterPersonId));
+    }
+
+    function validSwapRequest(d) {
+      return d.size() == 26 && d.requesterConfirmed is bool
+        && isStr(d.requesterPersonId, 1, 64) && isStr(d.requesterDisplayName, 1, 40) && isStr(d.requesterDepartment, 1, 20)
+        && isStr(d.requesterScheduleId, 1, 96) && isStr(d.requesterBeforeSummary, 1, 200) && d.requesterAfterPatch is map
+        && isStr(d.targetPersonId, 1, 64) && isStr(d.targetDisplayName, 1, 40) && isStr(d.targetDepartment, 1, 20)
+        && isStr(d.targetScheduleId, 1, 96) && isStr(d.targetBeforeSummary, 1, 200) && d.targetAfterPatch is map
+        && isStr(d.reason, 2, 300) && (d.manningWarning == null || isStr(d.manningWarning, 1, 200))
+        && d.status in ['AWAITING_COUNTERPARTY', 'DECLINED_BY_COUNTERPARTY', 'PENDING_HR', 'REJECTED_BY_HR', 'PENDING_COMMANDER', 'APPROVED', 'CANCELLED']
+        && (d.counterpartyConfirmedByUid == null || isStr(d.counterpartyConfirmedByUid, 1, 64))
+        && (d.counterpartyConfirmedAt == null || isStr(d.counterpartyConfirmedAt, 10, 40))
+        && (d.reviewedByHrUid == null || isStr(d.reviewedByHrUid, 1, 64))
+        && (d.approvedByUid == null || isStr(d.approvedByUid, 1, 64))
+        && (d.approvalMode == null || d.approvalMode in ['COMMANDER', 'COMMANDER_DIRECT_OVERRIDE', 'DELEGATE_MANAGER'])
+        && (d.approvedAt == null || isStr(d.approvedAt, 10, 40))
+        && (d.rejectionReason == null || isStr(d.rejectionReason, 2, 200))
+        && d.revision is int && d.revision >= 1;
+    }
+
+    // ---------- 規則確認狀態（僅連長可確認待確認規則）----------
+    match /lw_rule_status/{ruleId} {
+      allow read: if live();
+      // QUOTA_<假別>：人事總處假別額度（日），由連長在後台設定，設定後才出現在存摺
+      allow write: if isCommander() && request.resource.data.keys().hasOnly(['confirmed', 'days', 'updatedBy', 'updatedAt'])
+        && request.resource.data.confirmed is bool && stamped(request.resource.data)
+        && (!('days' in request.resource.data) || (ruleId.matches('QUOTA_[A-Z_]+(_[0-9]{4})?')
+            && request.resource.data.days is number && request.resource.data.days >= 0.5 && request.resource.data.days <= 400));
+      // QUOTA_<假別>_<年>：個別年度額度；刪除即恢復沿用預設
+      allow delete: if isCommander() && ruleId.matches('QUOTA_[A-Z_]+_[0-9]{4}');
+    }
+
+    // ---------- Phase 4：值星收假現場清點打勾（限當期值星官／值星班長與四級常設幹部；一般非值星同袍不可讀寫，且與點名簿正式點名隔離）----------
+    match /lw_duty_checkoffs/{cid} {
+      allow read: if isStaff() || isOnDuty();
+      allow create, update: if (isStaff() || isOnDuty())
+        && validDutyCheckoff(cid, request.resource.data) && stamped(request.resource.data);
+      allow delete: if false;
+    }
+
+    function validDutyCheckoff(cid, d) {
+      return d.size() == 9
+        && cid == d.date + '_' + d.personId
+        && isYmd(d.date) && isStr(d.personId, 1, 64)
+        && isStr(d.personDisplayName, 1, 40) && !d.personDisplayName.matches('.*09[0-9]{8}.*')
+        && isStr(d.department, 1, 20)
+        && d.returnClock is string && d.returnClock.matches('^[0-2][0-9]:[0-5][0-9]$')
+        && d.checked is bool
+        && (d.checkedAt == null || isStr(d.checkedAt, 10, 40));
+    }
+
+    // ---------- 當日勤務禁止外散／外宿（限連長、假參、當期值星官／值星班長設定；本人僅可讀自己，值星與幹部可讀全連）----------
+    // 假參選人群組（常用名單，跨裝置共用）：幹部可讀；假參／連長可建立、修改、刪除；只存人員代號，不存手機或假別
+    match /lw_people_groups/{gid} {
+      allow read: if isStaff();
+      allow create, update: if roleIn(['hr', 'commander']) && validPeopleGroup(request.resource.data) && stamped(request.resource.data);
+      allow delete: if roleIn(['hr', 'commander']);
+    }
+    function validPeopleGroup(d) {
+      return d.keys().hasOnly(['name', 'personIds', 'updatedBy', 'updatedAt']) && isStr(d.name, 1, 30)
+        && d.personIds is list && d.personIds.size() >= 1;
+    }
+
+    match /lw_duty_nightout_bans/{bid} {
+      allow read: if isStaff() || isOnDuty()
+        || (resource != null && ownsPerson(resource.data.personId))
+        || (resource == null && live() && bid.size() > 11 && isYmd(bid[0:10]) && bid == bid[0:10] + '_' + acct().personId);
+      allow create, update: if validDutyNightOutBan(bid, request.resource.data) && stamped(request.resource.data) && (
+        // 連長：直接設定／解除或核准／退回申請
+        isCommander()
+        // 假參／當期值星：不可直接變更 active（須呈連長核定），只能送出或撤回自己的 BAN/RELEASE 申請
+        || ((roleIn(['hr']) || isOnDuty())
+          && request.resource.data.active == (resource == null ? false : resource.data.active)
+          && (
+            (request.resource.data.get('pendingAction', null) in ['BAN', 'RELEASE']
+              && request.resource.data.get('pendingByUid', null) == uid()
+              && request.resource.data.get('pendingByName', '') == myRosterName()
+              && request.resource.data.get('pendingByLabel', '') in ['假參', '值星官', '值星班長']
+              && (request.resource.data.get('pendingAction', null) != 'BAN' || isStr(request.resource.data.get('pendingReason', ''), 2, 120)))
+            || (resource != null && resource.data.get('pendingByUid', null) == uid()
+              && request.resource.data.get('pendingAction', null) == null
+              && request.resource.data.get('pendingByUid', null) == null)
+          ))
+      );
+      allow delete: if false;
+    }
+
+    function validDutyNightOutBan(bid, d) {
+      let hasPending = 'pendingAction' in d;
+      let okBase = (hasPending ? d.size() == 15 : d.size() == 10)
+        && d.keys().hasOnly(['date', 'personId', 'personDisplayName', 'department', 'active', 'dutyReason', 'setByRoleLabel', 'setByName', 'updatedBy', 'updatedAt',
+             'pendingAction', 'pendingReason', 'pendingByLabel', 'pendingByName', 'pendingByUid'])
+        && bid == d.date + '_' + d.personId
+        && isYmd(d.date) && isStr(d.personId, 1, 64)
+        && isStr(d.personDisplayName, 1, 40) && !d.personDisplayName.matches('.*09[0-9]{8}.*')
+        && isStr(d.department, 1, 20)
+        && d.active is bool
+        && ((d.active == true && isStr(d.dutyReason, 2, 120)) || (d.active == false && isStr(d.dutyReason, 0, 120)))
+        && !d.dutyReason.matches('.*09[0-9]{8}.*')
+        && d.setByRoleLabel in ['連長', '假參', '值星官', '值星班長']
+        && isStr(d.setByName, 0, 40) && !d.setByName.matches('.*09[0-9]{8}.*');
+      return okBase && (!hasPending || (
+        (d.pendingAction == null || d.pendingAction in ['BAN', 'RELEASE'])
+        && isStr(d.pendingReason, 0, 120) && !d.pendingReason.matches('.*09[0-9]{8}.*')
+        && d.pendingByLabel in ['', '連長', '假參', '值星官', '值星班長']
+        && isStr(d.pendingByName, 0, 40) && !d.pendingByName.matches('.*09[0-9]{8}.*')
+        && (d.pendingByUid == null || isStr(d.pendingByUid, 1, 64))
+      ));
+    }
+
+    // ---------- 每日外散宿名單：值星／假參呈報 → 連長（或代理管理者）核定後全連才可外散宿 ----------
+    function myRosterName() { return get(/databases/$(database)/documents/lw_public_roster/$(acct().personId)).data.personDisplayName; }
+    match /lw_nightout_day_approvals/{day} {
+      allow read: if live();
+      allow create, update: if validNightOutDay(day, request.resource.data) && stamped(request.resource.data) && (
+        // 連長／代理管理者核定
+        (roleIn(['commander', 'manager']) && request.resource.data.status == 'APPROVED'
+          && request.resource.data.approvedByName == myRosterName()
+          && request.resource.data.changedAfterApproval == false)
+        // 值星／假參呈報：未核定 → PENDING；已核定 → 維持核定、只標記有異動
+        || ((roleIn(['commander', 'hr']) || isOnDuty())
+          && request.resource.data.submittedByName == myRosterName()
+          && request.resource.data.submittedByLabel in ['連長', '假參', '值星官', '值星班長']
+          && ((resource == null || resource.data.status == 'PENDING')
+                ? (request.resource.data.status == 'PENDING' && request.resource.data.approvedByName == ''
+                   && request.resource.data.changedAfterApproval == false)
+                : (request.resource.data.status == 'APPROVED'
+                   && request.resource.data.approvedByName == resource.data.approvedByName
+                   && request.resource.data.changedAfterApproval == true))));
+      allow delete: if false;
+    }
+    function validNightOutDay(day, d) {
+      return d.size() == 9
+        && d.keys().hasOnly(['date', 'status', 'submittedByLabel', 'submittedByName', 'approvedByName', 'banCount',
+             'changedAfterApproval', 'updatedBy', 'updatedAt'])
+        && isYmd(day) && d.date == day && d.status in ['PENDING', 'APPROVED']
+        && d.submittedByLabel in ['', '連長', '假參', '值星官', '值星班長']
+        && isStr(d.submittedByName, 0, 40) && isStr(d.approvedByName, 0, 40)
+        && d.banCount is int && d.banCount >= 0 && d.changedAfterApproval is bool;
+    }
+
+    // ---------- 禁止外散宿：假參／當期值星官／值星班長提出 → 連長核准（提出人留名追責）----------
+    function dutyDoc() { return get(/databases/$(database)/documents/lw_duty/current).data; }
+    function proposerLabelOk(label) {
+      return (label == '假參' && roleIn(['hr']))
+        || (label == '值星官' && isOnDuty() && uid() in dutyDoc().dutyOfficerUids)
+        || (label == '值星班長' && isOnDuty() && uid() in dutyDoc().dutyNcoUids);
+    }
+    match /lw_nightout_ban_proposals/{pid} {
+      allow read: if isStaff() || (live() && resource.data.proposerUid == uid());
+      allow create: if validBanProposal(request.resource.data)
+        && request.resource.data.status == 'PENDING'
+        && request.resource.data.proposerUid == uid()
+        && request.resource.data.proposerPersonId == acct().personId
+        && request.resource.data.proposerName == get(/databases/$(database)/documents/lw_public_roster/$(acct().personId)).data.personDisplayName
+        && request.resource.data.personId != acct().personId
+        && proposerLabelOk(request.resource.data.proposerRoleLabel)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.decidedBy == null && request.resource.data.decidedAt == null
+        && request.resource.data.decisionNote == '' && request.resource.data.punishmentId == null;
+      allow update: if resource.data.status == 'PENDING' && validBanProposal(request.resource.data) && (
+        (isCommander()
+          && changed().hasOnly(['status', 'decidedBy', 'decidedAt', 'decisionNote', 'punishmentId'])
+          && request.resource.data.decidedBy == uid() && request.resource.data.decidedAt == request.time
+          && ((request.resource.data.status == 'APPROVED' && isStr(request.resource.data.punishmentId, 1, 64))
+              || (request.resource.data.status == 'REJECTED' && isStr(request.resource.data.decisionNote, 2, 120)
+                && request.resource.data.punishmentId == null)))
+        || (live() && resource.data.proposerUid == uid()
+          && changed().hasOnly(['status']) && request.resource.data.status == 'WITHDRAWN'));
+      allow delete: if isCommander();
+    }
+
+    function validBanProposal(d) {
+      return d.size() == 16
+        && d.keys().hasOnly(['personId', 'personDisplayName', 'department', 'days', 'startDate', 'reason', 'status',
+             'proposerUid', 'proposerPersonId', 'proposerName', 'proposerRoleLabel', 'createdAt',
+             'decidedBy', 'decidedAt', 'decisionNote', 'punishmentId'])
+        && isStr(d.personId, 1, 64)
+        && isStr(d.personDisplayName, 1, 40) && !d.personDisplayName.matches('.*09[0-9]{8}.*')
+        && isStr(d.department, 1, 20)
+        && d.days is int && d.days >= 1 && d.days <= 360 && isYmd(d.startDate)
+        && isStr(d.reason, 2, 120) && !d.reason.matches('.*09[0-9]{8}.*')
+        && d.status in ['PENDING', 'APPROVED', 'REJECTED', 'WITHDRAWN']
+        && isStr(d.proposerUid, 1, 64) && isStr(d.proposerPersonId, 1, 64)
+        && isStr(d.proposerName, 1, 40) && d.proposerRoleLabel in ['假參', '值星官', '值星班長']
+        && d.createdAt is timestamp
+        && (d.decidedBy == null || isStr(d.decidedBy, 1, 64))
+        && (d.decidedAt == null || d.decidedAt is timestamp)
+        && isStr(d.decisionNote, 0, 120) && !d.decisionNote.matches('.*09[0-9]{8}.*')
+        && (d.punishmentId == null || isStr(d.punishmentId, 1, 64));
+    }
+
+    // ---------- 指定當日「只能外散」：僅連長可核定／解除 active；假參只能提出或撤回申請 ----------
+    match /lw_nightout_directives/{did} {
+      allow read: if isStaff() || isOnDuty()
+        || (resource != null && ownsPerson(resource.data.personId))
+        || (resource == null && live() && did.size() > 11 && isYmd(did[0:10]) && did == did[0:10] + '_' + acct().personId);
+      allow create, update: if validNightOutDirective(did, request.resource.data) && stamped(request.resource.data) && (
+        isCommander()
+        || ((roleIn(['hr']) || isOnDuty())
+          && request.resource.data.active == (resource == null ? false : resource.data.active)
+          && (
+            (request.resource.data.get('pendingAction', null) in ['PASS_ONLY', 'CLEAR']
+              && request.resource.data.get('pendingByUid', null) == uid()
+              && request.resource.data.get('pendingByName', '') == myRosterName())
+            || (resource != null && resource.data.get('pendingByUid', null) == uid()
+              && request.resource.data.get('pendingAction', null) == null
+              && request.resource.data.get('pendingByUid', null) == null)
+          ))
+      );
+      allow delete: if false;
+    }
+
+    function validNightOutDirective(did, d) {
+      let hasPending = 'pendingAction' in d;
+      let okBase = (hasPending ? d.size() == 14 : d.size() == 10)
+        && d.keys().hasOnly(['date', 'personId', 'personDisplayName', 'department', 'mode', 'active', 'reason', 'setByRoleLabel', 'updatedBy', 'updatedAt',
+             'pendingAction', 'pendingReason', 'pendingByName', 'pendingByUid'])
+        && did == d.date + '_' + d.personId
+        && isYmd(d.date) && isStr(d.personId, 1, 64)
+        && isStr(d.personDisplayName, 1, 40) && !d.personDisplayName.matches('.*09[0-9]{8}.*')
+        && isStr(d.department, 1, 20)
+        && d.mode == 'PASS_ONLY' && d.active is bool
+        && isStr(d.reason, 0, 120) && !d.reason.matches('.*09[0-9]{8}.*')
+        && d.setByRoleLabel in ['連長', '假參'];
+      return okBase && (!hasPending || (
+        (d.pendingAction == null || d.pendingAction in ['PASS_ONLY', 'CLEAR'])
+        && isStr(d.pendingReason, 0, 120) && !d.pendingReason.matches('.*09[0-9]{8}.*')
+        && isStr(d.pendingByName, 0, 40) && !d.pendingByName.matches('.*09[0-9]{8}.*')
+        && (d.pendingByUid == null || isStr(d.pendingByUid, 1, 64))
+      ));
+    }
+
+    // ---------- 點名簿單向同步集合（Phase 2 啟用：白名單欄位強制驗證，只同步核准生效與取消更正提示）----------
+    match /rollcall_leave_sync/{syncId} {
+      // 點名簿以匿名登入唯讀：只含點名簿人員代號、狀態與起訖時間，無假別／事由／電話
+      allow read: if live() || rollcallReader();
+      allow create: if canFinalApprove() && validRollcallSync(syncId, request.resource.data)
+        && request.resource.data.state == 'ACTIVE';
+      allow update: if validRollcallSync(syncId, request.resource.data)
+        && ((canFinalApprove() && request.resource.data.revision >= resource.data.revision)
+            || (isStaff() && request.resource.data.state == 'CANCELLED'
+                && request.resource.data.revision == resource.data.revision + 1));
+      allow delete: if isCommander() && resource.data.syncId == syncId
+        && (syncId.matches('^LR_.+') ? removedRequest(syncId[3:syncId.size()], resource.data.walletPersonId)
+          : (syncId.matches('^WS_.+') && removedSchedule(syncId[3:syncId.size()], resource.data.walletPersonId)));
+    }
+
+    function validRollcallSync(syncId, d) {
+      return (d.size() == 11 || (d.size() == 12 && d.rollcallStatus == 'OFFICIAL'
+          && (d.officialNote == null || (isStr(d.officialNote, 1, 40) && !d.officialNote.matches('.*09[0-9]{8}.*')))))
+        && d.schemaVersion == 1 && d.syncId == syncId
+        && isStr(d.rollcallPersonId, 1, 64) && !d.rollcallPersonId.matches('^09[0-9]{8}$')
+        && isStr(d.walletPersonId, 1, 64) && !d.walletPersonId.matches('^09[0-9]{8}$')
+        && d.rollcallStatus in ['LEAVE', 'OFFICIAL', 'NIGHT_PASS', 'NIGHT_STAY']
+        && isStr(d.startAt, 19, 32) && isStr(d.endAt, 19, 32)
+        && d.state in ['ACTIVE', 'AMENDED', 'CANCELLED']
+        && d.revision is int && d.revision >= 1
+        && (d.notice == null || (isStr(d.notice, 1, 200) && !d.notice.matches('.*09[0-9]{8}.*')))
+        && d.advisoryOnly == true;
+    }
+
+    // ---------- 連隊異動通知（人員異動、刪除請假、變更請假、核准請假）----------
+    // 去敏摘要：禁含手機號碼、病因、假別餘額或處分細節；連長／假參／當期值星可讀全部，本人只讀自己
+    match /lw_activity_notices/{nid} {
+      allow read: if isStaff() || isOnDuty() || ownsPerson(resource.data.personId);
+      allow create: if validActivityNotice(request.resource.data) && (
+        (request.resource.data.category == 'DELETE' && isCommander())
+        || (request.resource.data.category in ['PERSONNEL', 'CHANGE', 'APPROVE'] && isStaff())
+        || (request.resource.data.category == 'CHANGE' && ownsPerson(request.resource.data.personId))
+      );
+      allow update, delete: if false;
+    }
+
+    function validActivityNotice(d) {
+      return d.size() == 8
+        && d.keys().hasOnly(['personId', 'personDisplayName', 'category', 'title', 'detail', 'createdBy', 'updatedBy', 'updatedAt'])
+        && isStr(d.personId, 1, 64)
+        && isStr(d.personDisplayName, 1, 40) && !d.personDisplayName.matches('.*09[0-9]{8}.*')
+        && d.category in ['PERSONNEL', 'DELETE', 'CHANGE', 'APPROVE']
+        && isStr(d.title, 1, 100) && !d.title.matches('.*09[0-9]{8}.*')
+        && isStr(d.detail, 0, 200) && !d.detail.matches('.*09[0-9]{8}.*')
+        && d.createdBy == uid() && d.updatedBy == uid() && d.updatedAt == request.time;
+    }
+
+    // ---------- 值星回報簡訊「簡訊事由」（A 做法）----------
+    // 連長（或代理管理者）核定臨時請假／續假時填的簡短事由；只有這段會出現在簡訊，假單原事由（含病因）不外流
+    // 文件 ID ＝ 公開行事曆 ID（LR_{假單ID}）；幹部與當期值星可讀
+    // ---------- 連長核給榮譽假：核給單公開（全連都看得到誰、幾日、事由），額度池同批更新，只有連長能寫 ----------
+    // ---------- 全連提早放假（連長核定，不扣假）----------
+    // 假參／管理者／副管理者可提議（PENDING），連長（或代理複審管理者）直接核定或核定提議；登入者皆可讀
+    // ---------- 預假折抵：用慰勞假／補假／榮譽假還欠的預假；本人或假參送出 → 連長（或代理複審管理者）核定才生效 ----------
+    match /lw_advance_offsets/{oid} {
+      allow read: if isStaff() || ownsPerson(resource.data.personId);
+      allow create: if validAdvanceOffset(request.resource.data) && request.resource.data.status == 'PENDING'
+        && request.resource.data.createdBy == uid() && request.resource.data.decidedBy == null && request.resource.data.rejectReason == null
+        && request.resource.data.createdAt == request.time && request.resource.data.updatedAt == request.time
+        && (ownsPerson(request.resource.data.personId) || canProxy());
+      allow update: if resource.data.status == 'PENDING' && request.resource.data.updatedAt == request.time && (
+        (canFinalApprove() && request.resource.data.decidedBy == uid()
+          && ((request.resource.data.status == 'APPROVED' && changed().hasOnly(['status', 'decidedBy', 'updatedAt']))
+              || (request.resource.data.status == 'REJECTED' && isStr(request.resource.data.rejectReason, 2, 100)
+                  && changed().hasOnly(['status', 'decidedBy', 'rejectReason', 'updatedAt']))))
+        || ((resource.data.createdBy == uid() || ownsPerson(resource.data.personId)) && request.resource.data.status == 'CANCELLED'
+            && changed().hasOnly(['status', 'updatedAt'])));
+      allow delete: if false;
+    }
+    function validAdvanceOffset(d) {
+      let keys = ['personId', 'personDisplayName', 'year', 'comfort', 'compensatory', 'honor', 'status', 'createdBy', 'decidedBy', 'rejectReason', 'createdAt', 'updatedAt'];
+      return d.keys().hasOnly(keys) && d.keys().hasAll(keys)
+        && isStr(d.personId, 1, 64) && isStr(d.personDisplayName, 1, 40) && d.year is int && d.year >= 2000 && d.year <= 2100
+        && isHalf(d.comfort) && isHalf(d.compensatory) && isHalf(d.honor)
+        && d.comfort + d.compensatory + d.honor >= 0.5 && d.comfort + d.compensatory + d.honor <= 400;
+    }
+
+    match /lw_early_release/{date} {
+      allow read: if live();
+      allow create: if validEarlyRelease(date, request.resource.data) && request.resource.data.proposedBy == uid()
+        && ((request.resource.data.status == 'PENDING' && request.resource.data.approvedBy == null && isStaff())
+            || (request.resource.data.status == 'APPROVED' && request.resource.data.approvedBy == uid() && canFinalApprove()));
+      allow update: if canFinalApprove() && resource.data.status == 'PENDING' && request.resource.data.status == 'APPROVED'
+        && request.resource.data.approvedBy == uid() && changed().hasOnly(['status', 'approvedBy', 'updatedBy', 'updatedAt'])
+        && stamped(request.resource.data);
+      allow delete: if canFinalApprove() || (isStaff() && resource.data.status == 'PENDING' && resource.data.proposedBy == uid());
+    }
+
+    function validEarlyRelease(date, d) {
+      return d.size() == 8 && isYmd(date) && d.date == date
+        && d.departTime is string && d.departTime.matches('^(0[8-9]|1[0-5]):[0-5][0-9]$')
+        && isStr(d.note, 0, 60) && !d.note.matches('.*09[0-9]{8}.*')
+        && d.status in ['PENDING', 'APPROVED'] && stamped(d);
+    }
+
+    match /lw_honor_grants/{gid} {
+      allow read: if live();
+      allow create: if isCommander() && gid.matches('^HG_[A-Za-z0-9_-]{1,116}$') && validHonorGrant(request.resource.data)
+        && request.resource.data.status == 'ACTIVE' && request.resource.data.grantedBy == uid()
+        && request.resource.data.createdAt == request.time && stamped(request.resource.data)
+        && getAfter(honorPoolPath(request.resource.data.personId + '_' + string(request.resource.data.year))).data.grantedDays
+           == (exists(honorPoolPath(request.resource.data.personId + '_' + string(request.resource.data.year)))
+               ? get(honorPoolPath(request.resource.data.personId + '_' + string(request.resource.data.year))).data.grantedDays : 0)
+              + request.resource.data.days;
+      allow update: if isCommander() && resource.data.status == 'ACTIVE' && request.resource.data.status == 'REVOKED'
+        && changed().hasOnly(['status', 'revokeReason', 'updatedBy', 'updatedAt']) && stamped(request.resource.data)
+        && isStr(request.resource.data.revokeReason, 2, 60) && !request.resource.data.revokeReason.matches('.*09[0-9]{8}.*')
+        && getAfter(honorPoolPath(resource.data.personId + '_' + string(resource.data.year))).data.grantedDays
+           == get(honorPoolPath(resource.data.personId + '_' + string(resource.data.year))).data.grantedDays - resource.data.days;
+      allow delete: if false;
+    }
+    function validHonorGrant(d) {
+      return d.keys().hasOnly(['personId', 'personDisplayName', 'department', 'year', 'days', 'category', 'reason', 'status', 'grantedBy', 'grantedByName', 'createdAt', 'updatedBy', 'updatedAt'])
+        && d.keys().hasAll(['personId', 'personDisplayName', 'department', 'year', 'days', 'category', 'reason', 'status', 'grantedBy', 'grantedByName', 'createdAt', 'updatedBy', 'updatedAt'])
+        && isStr(d.personId, 1, 64) && exists(personPath(d.personId))
+        && isStr(d.personDisplayName, 1, 40) && !d.personDisplayName.matches('.*09[0-9]{8}.*')
+        && isStr(d.department, 1, 20) && d.year is int && d.year >= 2026 && d.year <= 2100
+        && isHalf(d.days) && d.days >= 0.5 && d.days <= 10
+        && d.category in ['RECRUIT', 'PROJECT', 'INSPECTION', 'TRAINING', 'CONTEST', 'BRAVE', 'SERVICE', 'OTHER']
+        && isStr(d.reason, 2, 60) && !d.reason.matches('.*09[0-9]{8}.*')
+        && isStr(d.grantedByName, 1, 40);
+    }
+    match /lw_honor_pools/{pid} {
+      allow read: if isStaff() || isOnDuty() || ownsPerson(resource.data.personId);
+      // 只能隨同一批的核給單建立／撤銷一起改，數字由核給單那邊的規則把關
+      allow create, update: if isCommander() && request.resource.data.keys().hasOnly(['personId', 'year', 'grantedDays', 'lastGrantId', 'updatedBy', 'updatedAt'])
+        && request.resource.data.keys().hasAll(['personId', 'year', 'grantedDays', 'lastGrantId', 'updatedBy', 'updatedAt'])
+        && pid == request.resource.data.personId + '_' + string(request.resource.data.year)
+        && isHalf(request.resource.data.grantedDays) && stamped(request.resource.data)
+        && isStr(request.resource.data.lastGrantId, 1, 120)
+        && getAfter(honorGrantPath(request.resource.data.lastGrantId)).data.personId == request.resource.data.personId
+        && getAfter(honorGrantPath(request.resource.data.lastGrantId)).data.year == request.resource.data.year
+        && getAfter(honorGrantPath(request.resource.data.lastGrantId)).data.updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /lw_sms_notes/{calId} {
+      allow read: if isStaff() || isOnDuty();
+      allow create, update: if canFinalApprove() && calId.matches('^LR_[A-Za-z0-9_-]{1,120}$')
+        && request.resource.data.size() == 4
+        && request.resource.data.keys().hasOnly(['personId', 'note', 'updatedBy', 'updatedAt'])
+        && isStr(request.resource.data.personId, 1, 64)
+        && request.resource.data.personId == get(/databases/$(database)/documents/lw_leave_requests/$(calId[3:calId.size()])).data.personId
+        && isStr(request.resource.data.note, 1, 30) && !request.resource.data.note.matches('.*09[0-9]{8}.*')
+        && request.resource.data.updatedBy == uid() && request.resource.data.updatedAt == request.time;
+      allow delete: if canFinalApprove();
+    }
+
+    // 其他路徑一律拒絕（rules 預設即拒絕）
+  }
+}
