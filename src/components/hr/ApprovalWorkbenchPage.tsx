@@ -8,7 +8,7 @@ import { useAllHistoryProposals, useAllLeaveRecords, useAllPunishments, useAllSc
 import { useAllLeaveRequests, useAllSwapRequests } from '../../hooks/usePhase3Data';
 import { setCommanderDelegating } from '../../services/adminService';
 import { useDateDutyNightOutBans, useUpcomingPendingDutyBans } from '../../services/nightOutPolicyService';
-import { needsNightOutDayReview, useUpcomingNightOutDayApprovals } from '../../services/nightOutDayApprovalService';
+import { useUpcomingNightOutDayApprovals } from '../../services/nightOutDayApprovalService';
 import { finalApproveWeeklySchedule, passInitialReview, scheduleSyncId } from '../../services/leaveApprovalService';
 import type { StaybehindConflictDecision, WeeklyScheduleEntry } from '../../types/models';
 import { todayTaipei } from '../../utils/taipeiTime';
@@ -31,6 +31,8 @@ import ProcessedLane from './ProcessedLane';
 import BackfillReviewSection from './BackfillReviewSection'; import AdvanceOffsetReviewCard from './AdvanceOffsetReviewCard';
 import OverdueAutoFillCard from './OverdueAutoFillCard';
 import NightOutBanReviewCard from '../nightout/NightOutBanReviewCard';
+import AbsenceRequestBanner from '../hub/AbsenceRequestBanner';
+import EarlyReleaseBanner from '../hub/EarlyReleaseBanner';
 import NightOutDayApprovalCard from '../nightout/NightOutDayApprovalCard';
 import NightOutDirectiveReviewCard from '../nightout/NightOutDirectiveReviewCard';
 import ActivityNoticesCard from '../hub/ActivityNoticesCard';
@@ -64,10 +66,10 @@ export default function ApprovalWorkbenchPage({ session }: PageProps) {
   const [activitySeen, setActivitySeen] = useState(() => readActivitySeen(uid));
   const activityUnread = filterUnreadActivity(activityNotices, uid, activitySeen).length;
   const dayApprovalDates = useMemo(() => {
-    const dates = new Set(upcomingDayApprovals.list.filter(needsNightOutDayReview).map((a) => a.date));
+    // 已核定、已退回的也列出來，連長才能收回或重新核定
+    const dates = new Set(upcomingDayApprovals.list.map((a) => a.date));
     for (const b of upcomingPendingBans) dates.add(b.date);
-    const todayAp = upcomingDayApprovals.list.find((a) => a.date === today);
-    if (todayDutyBans.bans.length > 0 && todayAp?.status !== 'APPROVED') dates.add(today);
+    if (todayDutyBans.bans.length > 0) dates.add(today);
     return [...dates].sort();
   }, [upcomingDayApprovals.list, upcomingPendingBans, todayDutyBans.bans.length, today]);
 
@@ -177,6 +179,8 @@ export default function ApprovalWorkbenchPage({ session }: PageProps) {
   return (
     <div className="space-y-3">
       <ReviewLaneTiles lane={lane} onChange={setLane} counts={{ initial: initialList.length, final: finalList.length, requests: pendingLeaveReqCount, swaps: pendingSwapCount, seniority: pendingSeniorityCount, synced: 0, backfill: proposals.data.filter((p) => p.status === 'PENDING').length }} />
+      <AbsenceRequestBanner role={role} uid={uid} />
+      <EarlyReleaseBanner reviewOnly canApprove={canFinal} uid={uid} />
       <NightOutBanReviewCard today={today} actorUid={uid} hideWhenEmpty readOnly={!isCmd} />
       <NightOutDirectiveReviewCard today={today} actorUid={uid} readOnly={!isCmd} />
       <AdvanceOffsetReviewCard actorUid={uid} canDecide={canFinal} />
@@ -188,7 +192,6 @@ export default function ApprovalWorkbenchPage({ session }: PageProps) {
           setterLabel={null}
           canApprove={isCmd || role === 'manager'}
           canDecideBanRequests={isCmd}
-          hideWhenDone
           showBanDetails
           actorUid={uid}
           myName=""

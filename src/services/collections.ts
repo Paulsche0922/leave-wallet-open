@@ -16,6 +16,7 @@ export const C = {
   publicCalendar: 'lw_public_calendar',
   unitTasks: 'lw_unit_tasks',
   absenceRecords: 'lw_absence_records',
+  absenceRequests: 'lw_absence_requests',
   seniorityRequests: 'lw_seniority_requests',
   ritualNotices: 'lw_ritual_notices',
   ruleStatus: 'lw_rule_status',

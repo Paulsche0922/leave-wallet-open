@@ -3,12 +3,12 @@ import { useEffect, useState } from 'react';
 export type Route =
   | 'wallet' | 'requests' | 'nightout' | 'swaps' | 'calendar' | 'calculator' | 'views' | 'schedule' | 'review'
   | 'roster' | 'separation' | 'import' | 'history' | 'carryover' | 'punish' | 'admin'
-  | 'rules' | 'mapping' | 'duty' | 'activate' | 'people' | 'home';
+  | 'rules' | 'mapping' | 'duty' | 'activate' | 'people' | 'daily' | 'home';
 
 const ROUTES: Route[] = [
   'wallet', 'requests', 'nightout', 'swaps', 'calendar', 'calculator', 'views', 'schedule', 'review',
   'roster', 'separation', 'import', 'history', 'carryover', 'punish', 'admin',
-  'rules', 'mapping', 'duty', 'activate', 'people', 'home',
+  'rules', 'mapping', 'duty', 'activate', 'people', 'daily', 'home',
 ];
 
 function parse(): { route: Route; param: string | null } {

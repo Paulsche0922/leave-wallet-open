@@ -1,17 +1,20 @@
 import { useEffect, useState } from 'react';
-import { CheckCheck, ExternalLink } from 'lucide-react';
+import { CheckCheck, ExternalLink, Undo2 } from 'lucide-react';
 import { db } from '../../config/firebase';
 import { BUILTIN_CONFIRMED_2026_NOTICE, CIP_RITUAL_ANNOUNCEMENT_URL, CIP_RITUAL_PORTAL_URL } from '../../constants/indigenousTribes';
 import { useNetworkTaipeiClock } from '../../hooks/useNetworkTaipeiClock';
-import { saveVerifiedRitualYearNotice } from '../../services/ritualNoticeService';
+import { saveVerifiedRitualYearNotice, unconfirmRitualYearNotice } from '../../services/ritualNoticeService';
 import type { RitualYearNotice } from '../../types/models';
 import { checkStandingBulletin, ritualYearsToConfirm, standingCeremoniesForYear, type CipCheck } from '../../utils/ritualStanding';
-import { Button, Card, Notice } from '../ui';
+import { Button, Card, Notice, Sheet } from '../ui';
 
 /** 假參一鍵確認下一年度祭儀日期：系統先算好、並直接到原民會網站看有沒有新公告（免費，瀏覽器直接讀） */
 export default function RitualStandingCard({ notices, actorUid }: { notices: readonly RitualYearNotice[]; actorUid: string }) {
   const { today } = useNetworkTaipeiClock();
   const years = ritualYearsToConfirm(today, notices);
+  // 按錯可以取消；2026 是系統內建的公告，不提供取消
+  const confirmed = notices.filter((n) => n.status === 'CONFIRMED' && n.applicableYear > 2026 && n.applicableYear >= Number(today.slice(0, 4)));
+  const [undo, setUndo] = useState<RitualYearNotice | null>(null);
   const [check, setCheck] = useState<CipCheck | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ tone: 'green' | 'red'; text: string } | null>(null);
@@ -37,9 +40,17 @@ export default function RitualStandingCard({ notices, actorUid }: { notices: rea
     } catch (e) { setMsg({ tone: 'red', text: (e as Error).message }); } finally { setBusy(false); }
   };
 
-  if (!years.length && check?.state !== 'NEW' && !msg) return null;
+  const cancel = async (n: RitualYearNotice) => {
+    setUndo(null); setBusy(true); setMsg(null);
+    try {
+      await unconfirmRitualYearNotice(db, n, actorUid);
+      setMsg({ tone: 'green', text: `已取消確認 ${n.applicableYear} 年祭儀日期，改回待確認` });
+    } catch (e) { setMsg({ tone: 'red', text: (e as Error).message }); } finally { setBusy(false); }
+  };
+
+  if (!years.length && !confirmed.length && check?.state !== 'NEW' && !msg) return null;
   return (
-    <Card title="祭儀日期：系統已算好，按一下確認">
+    <Card title={years.length ? '祭儀日期：系統已算好，按一下確認' : '祭儀日期'}>
       <div className="space-y-3" data-testid="ritual-standing-card">
         {check === null && <p className="text-sm text-stone-600">正在到原民會網站查有沒有新公告…</p>}
         {check?.state === 'SAME' && <Notice tone="green">✓ 剛查過原民會網站，沒有新公告，現行的還是民國 115 年 7 月 9 日那一份。</Notice>}
@@ -64,9 +75,28 @@ export default function RitualStandingCard({ notices, actorUid }: { notices: rea
             </div>
           ))}
         </>}
+        {confirmed.map((n) => (
+          <div key={n.applicableYear} className="space-y-2 rounded-2xl bg-emerald-50 p-3 ring-1 ring-emerald-200">
+            <div className="text-base font-black text-emerald-950">{n.applicableYear} 年：已確認，可以請祭儀假</div>
+            <Button variant="secondary" className="w-full !min-h-[48px] text-red-800" disabled={busy} onClick={() => setUndo(n)} data-testid={`ritual-undo-${n.applicableYear}`}>
+              <Undo2 size={18} />按錯了，取消確認
+            </Button>
+          </div>
+        ))}
         {msg && <Notice tone={msg.tone}>{msg.text}</Notice>}
         <a href={CIP_RITUAL_PORTAL_URL} target="_blank" rel="noreferrer" className="inline-flex min-h-[44px] items-center gap-1 text-sm font-bold text-brand-800 underline">原民會歲時祭儀專區<ExternalLink size={14} /></a>
       </div>
+      <Sheet open={undo !== null} title={`取消確認 ${undo?.applicableYear ?? ''} 年祭儀日期`} onClose={() => setUndo(null)}>
+        {undo && (
+          <div className="space-y-3">
+            <p className="text-sm font-bold text-stone-800">取消後改回「待確認」，重新確認前大家不能請 {undo.applicableYear} 年的祭儀假。已核准的祭儀假不受影響。</p>
+            <div className="grid grid-cols-2 gap-2">
+              <Button variant="secondary" onClick={() => setUndo(null)}>先不要</Button>
+              <Button variant="danger" disabled={busy} onClick={() => cancel(undo)} data-testid="ritual-undo-confirm">確定取消</Button>
+            </div>
+          </div>
+        )}
+      </Sheet>
     </Card>
   );
 }

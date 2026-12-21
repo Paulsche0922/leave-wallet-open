@@ -1,6 +1,7 @@
-import { afterAll, beforeAll, beforeEach, describe, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { assertFails, assertSucceeds, type RulesTestEnvironment } from '@firebase/rules-unit-testing';
 import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { returnNightOutDay } from '../../src/services/nightOutDayApprovalService';
 import { asUser, makeEnv, seedBase, seedDoc, U } from './helpers';
 
 /** 每日外散宿名單：假參／值星呈報 → 連長（或管理者）核定；一般人只能讀 */
@@ -43,5 +44,21 @@ describe('lw_nightout_day_approvals', () => {
     await assertFails(setDoc(doc(as('hr'), `lw_nightout_day_approvals/${D}`), pending(U.hr.uid)));
     await assertSucceeds(setDoc(doc(as('hr'), `lw_nightout_day_approvals/${D}`),
       { ...approved(U.hr.uid, NAMES['p-cmd']), banCount: 2, changedAfterApproval: true }));
+  });
+  it('連長可退回呈報、收回核定；退回後假參可再呈報，連長可重新核定；假參與一般人不能退回', async () => {
+    const ref = (k: keyof typeof U) => doc(as(k), `lw_nightout_day_approvals/${D}`);
+    const cur = { date: D, status: 'PENDING' as const, submittedByLabel: '假參' as const, submittedByName: NAMES['p-hr'], approvedByName: '', banCount: 1, changedAfterApproval: false, returnReason: '' };
+    await assertFails(returnNightOutDay(as('cmd'), { date: D, current: cur, reason: '', actorUid: U.cmd.uid })); // 沒呈報過不能退
+    await setDoc(ref('hr'), pending(U.hr.uid));
+    await assertFails(returnNightOutDay(as('hr'), { date: D, current: cur, reason: '', actorUid: U.hr.uid }));
+    await assertFails(returnNightOutDay(as('m1'), { date: D, current: cur, reason: '', actorUid: U.m1.uid }));
+    await assertSucceeds(returnNightOutDay(as('cmd'), { date: D, current: cur, reason: '少列一位', actorUid: U.cmd.uid }));
+    expect((await getDoc(ref('m1'))).data()).toMatchObject({ status: 'RETURNED', returnReason: '少列一位', approvedByName: '' });
+    await assertSucceeds(setDoc(ref('hr'), pending(U.hr.uid, { banCount: 2 })));
+    await assertSucceeds(setDoc(ref('cmd'), approved(U.cmd.uid, NAMES['p-cmd'])));
+    await assertFails(setDoc(ref('cmd'), { ...approved(U.cmd.uid, NAMES['p-cmd']), returnReason: 'x' }));
+    await assertSucceeds(returnNightOutDay(as('mgr'), { date: D, current: { ...cur, status: 'APPROVED' }, reason: '', actorUid: U.mgr.uid }));
+    await assertSucceeds(setDoc(ref('cmd'), approved(U.cmd.uid, NAMES['p-cmd'])));
+    expect((await getDoc(ref('m1'))).data()).not.toHaveProperty('returnReason');
   });
 });

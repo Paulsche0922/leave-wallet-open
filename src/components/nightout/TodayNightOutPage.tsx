@@ -163,7 +163,7 @@ export default function TodayNightOutPage({ session }: PageProps) {
       {/* 外散宿待核定（連長核定、假參唯讀）＋單一「外散宿管制」面板（與值星看板相同） */}
       {(isCmd || role === 'hr') && <NightOutPendingPanel today={today} actorUid={uid} isCmd={isCmd} />}
       {role === 'manager' && (
-        <NightOutDayApprovalCard date={today} setterLabel={null} canApprove canDecideBanRequests={false} hideWhenDone showBanDetails actorUid={uid}
+        <NightOutDayApprovalCard date={today} setterLabel={null} canApprove canDecideBanRequests={false} showBanDetails actorUid={uid}
           myName="" myPersonId={selfPerson.personId} />
       )}
       <NightOutControlPanel date={today} actor={{ uid, role }} myPersonId={selfPerson.personId}

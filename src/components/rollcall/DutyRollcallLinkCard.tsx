@@ -8,6 +8,8 @@ import { dutyConfirmRollcallLinks, useRollcallLinks } from '../../services/rollc
 import { addToRollcall, removeFromRollcall } from '../../services/rollcallRosterWriter';
 import type { Personnel } from '../../types/models';
 import type { RollcallRosterEntry } from '../../utils/rollcallMapping';
+import { similarName } from '../../utils/rollcallAutoJoin';
+import { splitDisplayName } from '../../utils/rollcallMaster';
 import { matchRollcallRoster, type RosterMatchRow, type RosterMatchStatus } from '../../utils/rollcallRosterMatcher';
 import { Button, Card, Notice, Sheet } from '../ui';
 import RollcallStatusBoard, { RollcallLegend } from './RollcallStatusBoard';
@@ -62,6 +64,11 @@ export default function DutyRollcallLinkCard({ actorUid, canConfirm, staff }: { 
   // 主檔已有點名簿 ID、只是鏡像還沒同步的人不能列進來，否則會在點名簿多出一個人
   const linkedInMaster = new Set(master.data.filter((p) => p.rollcallPersonId).map((p) => p.personId));
   const missing = (result?.walletOnly ?? []).filter((id) => !links.map.get(id) && !linkedInMaster.has(id)).flatMap((id) => roster.data.filter((r) => r.personId === id));
+  const similarOf = (display: string) => {
+    const who = splitDisplayName(display);
+    const hit = who && result?.rows.find((r) => r.status === 'TO_CREATE' && similarName(r.roster.name, who.name));
+    return hit ? `${hit.roster.rank} ${hit.roster.name}` : null;
+  };
   const add = async (personId: string) => {
     const p = master.data.find((x) => x.personId === personId)?.approvedProfile;
     if (!p || linkedInMaster.has(personId)) return;
@@ -150,10 +157,12 @@ export default function DutyRollcallLinkCard({ actorUid, canConfirm, staff }: { 
           {canConfirm && missing.length > 0 && (
             <div className="space-y-2 rounded-2xl bg-sky-50 p-3 ring-2 ring-sky-300" data-testid="duty-rollcall-missing-box">
               <div className="text-sm font-black text-sky-950">存摺有、點名簿沒有（{missing.length} 人）</div>
+              <p className="text-xs font-semibold text-stone-700">新人核定後，連長或假參開著 App 時會自動加入，不用按。姓名和點名簿某人很像、或手動解除過對應的，才要你確認。</p>
               <ul className="space-y-1.5">
                 {missing.map((r) => (
                   <li key={r.personId} className="flex items-center justify-between gap-2 rounded-xl bg-white px-3 py-2 text-sm ring-1 ring-sky-200">
-                    <span className="min-w-0"><b className="text-stone-900">{r.personDisplayName}</b><span className="block text-xs text-stone-600">{r.department}</span></span>
+                    <span className="min-w-0"><b className="text-stone-900">{r.personDisplayName}</b><span className="block text-xs text-stone-600">{r.department}</span>
+                      {similarOf(r.personDisplayName) && <span className="block text-xs font-bold text-orange-800">點名簿有相近的「{similarOf(r.personDisplayName)}」。同一人請改存摺姓名，不同人才按加入</span>}</span>
                     {!r.isApproved ? <span className="text-xs font-bold text-stone-600">等連長核定後再加</span>
                       : staff ? <Button disabled={busy || master.loading} data-testid={`duty-rollcall-add-${r.personId}`} onClick={() => add(r.personId)}><UserPlus size={16} />加進點名簿</Button>
                         : <span className="text-xs font-bold text-stone-600">請假參或連長加入</span>}

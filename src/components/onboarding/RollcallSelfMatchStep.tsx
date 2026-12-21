@@ -10,7 +10,7 @@ export type { RollcallSelfMatch };
 /**
  * 自助開通第 1 步：輸入自己的姓名，在點名簿在職名冊找到本人並確認。
  * - 至少輸入 2 個字才列出，只顯示階級、姓名、班組，不顯示任何其他資料。
- * - 找不到可改為直接填寫（之後由假參在「點名簿對應」補對上）。
+ * - 找不到可改為直接填寫（連長核定後自動加進點名簿）。
  */
 export default function RollcallSelfMatchStep({ onDone }: { onDone: (m: RollcallSelfMatch) => void }) {
   const [roster, setRoster] = useState<RollcallRosterEntry[] | null>(null);
@@ -29,7 +29,7 @@ export default function RollcallSelfMatchStep({ onDone }: { onDone: (m: Rollcall
     <Card title={<span className="flex items-center gap-1.5"><UserCheck size={18} />先在點名簿找到你自己</span>}>
       <div className="space-y-3">
         <p className="text-sm text-stone-600">輸入你的姓名，從點名簿名冊選出本人。級職、姓名、班組、性別會直接帶入，你只要補完其餘資料。</p>
-        {err && <Notice tone="red" title="讀不到點名簿名冊">{err}（可先直接填寫，之後由假參對上）</Notice>}
+        {err && <Notice tone="red" title="讀不到點名簿名冊">{err}（可先直接填寫，連長核定後會自動加進點名簿）</Notice>}
         <Field label="你的姓名">
           <label className="relative block">
             <Search size={16} className="pointer-events-none absolute left-3 top-3.5 z-10 text-stone-400" />

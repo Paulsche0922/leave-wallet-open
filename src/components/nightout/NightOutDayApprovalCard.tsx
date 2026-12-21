@@ -2,15 +2,16 @@ import { useState } from 'react';
 import { Check, CheckCheck, Send, Undo2 } from 'lucide-react';
 import { db } from '../../config/firebase';
 import { decideDutyNightOutRequests, useDateDutyNightOutBans } from '../../services/nightOutPolicyService';
-import { approveNightOutDay, submitNightOutDay, useNightOutDayApproval } from '../../services/nightOutDayApprovalService';
+import { approveNightOutDay, returnNightOutDay, submitNightOutDay, useNightOutDayApproval } from '../../services/nightOutDayApprovalService';
 import type { YMD } from '../../types/models';
 import type { DutyNightOutBan, DutyNightOutSetterLabel } from '../../utils/nightOutEligibilityEngine';
 import { isRegularHolidayYmd } from '../../utils/nationalHolidays';
-import { Button, Notice } from '../ui';
+import { Button, Input, Notice, Sheet } from '../ui';
 
 /**
  * 今晚外散宿名單與管制變更「呈報 → 連長核定」：
  * - 值星／假參設定或解除管制都須呈報連長核定才生效。
+ * - 連長可退回呈報，核定後也可收回；收回後當晚恢復未核定，改好再重新核定。
  * - 連長可逐筆核准／退回禁止與解除申請，或一鍵核定名單＋全部待審申請；核定後同步通知使用者、假參、值星。
  */
 export default function NightOutDayApprovalCard({
@@ -23,11 +24,14 @@ export default function NightOutDayApprovalCard({
   const fetched = useDateDutyNightOutBans(date, banCountProp === undefined || showBanDetails || canDecideBanRequests);
   const banCount = banCountProp ?? fetched.bans.length;
   const pendingReqs = fetched.pendingRequests;
+  const [returning, setReturning] = useState(false);
+  const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ tone: 'green' | 'red'; text: string } | null>(null);
   const isHoliday = isRegularHolidayYmd(date);
   if (loading || (isHoliday && banCount === 0 && pendingReqs.length === 0 && !approval)) return null;
   const approved = approval?.status === 'APPROVED';
+  const returned = approval?.status === 'RETURNED';
   const needsCmd = !approved || approval!.changedAfterApproval || pendingReqs.length > 0;
   if (hideWhenDone && !(needsCmd && (approval !== null || banCount > 0 || pendingReqs.length > 0))) return null;
   const md = date.slice(5).replace('-', '/');
@@ -54,6 +58,12 @@ export default function NightOutDayApprovalCard({
     await approveNightOutDay(db, { date, current: approval, approverName: myName, approverPersonId: myPersonId, banCount: nextCount, actorUid });
   }, `已核定 ${md} 外散宿名單${pendingReqs.length && allowBanDecision ? `及 ${pendingReqs.length} 件待審申請` : ''}（已通知相關人員、假參、值星）`);
 
+  const doReturn = () => {
+    setReturning(false);
+    return run(() => returnNightOutDay(db, { date, current: approval!, reason, actorUid }),
+      approved ? `已收回 ${md} 核定，今晚先暫停外散宿。改好後請再按核定` : `已退回 ${md} 名單，假參、值星會看到，改好後再呈報`);
+  };
+
   const tone = approved && !approval!.changedAfterApproval && pendingReqs.length === 0
     ? 'bg-emerald-50 ring-emerald-300' : (approval || pendingReqs.length > 0) ? 'bg-amber-50 ring-amber-300' : 'bg-stone-50 ring-stone-300';
   return (
@@ -62,6 +72,7 @@ export default function NightOutDayApprovalCard({
         {pendingReqs.length > 0 && `📨 ${md} 外散宿管制：有 ${pendingReqs.length} 件禁止／解除申請待連長核定`}
         {pendingReqs.length === 0 && !approval && `⏳ ${md} 外散宿勤務管制：還沒呈報連長`}
         {pendingReqs.length === 0 && approval?.status === 'PENDING' && `📨 ${md} 外散宿名單：已呈報，等連長核定`}
+        {pendingReqs.length === 0 && returned && `↩️ ${md} 外散宿名單：連長已退回，還沒核定`}
         {pendingReqs.length === 0 && approved && !approval!.changedAfterApproval && `✅ ${md} 外散宿名單：連長已核定`}
         {pendingReqs.length === 0 && approved && approval!.changedAfterApproval && `⚠️ ${md} 核定後名單有異動，請連長再確認`}
       </div>
@@ -70,6 +81,7 @@ export default function NightOutDayApprovalCard({
         {approval?.submittedByName ? `｜呈報：${approval.submittedByLabel} ${approval.submittedByName}` : ''}
         {approved ? `｜核定：${approval!.approvedByName}` : ''}
       </div>
+      {returned && approval!.returnReason && <p className="text-sm font-bold text-red-800">退回原因：{approval!.returnReason}</p>}
       {isHoliday && (
         <p className="text-xs font-semibold text-amber-900">今日為例假，僅針對留營勤務禁止／解除呈報連長核定，不影響其他例假休假人員。</p>
       )}
@@ -113,10 +125,10 @@ export default function NightOutDayApprovalCard({
         </ul>
       )}
       {msg && <Notice tone={msg.tone}>{msg.text}</Notice>}
-      {canSubmit && (!approval || approval.banCount !== banCount) && (
+      {canSubmit && (!approval || returned || approval.banCount !== banCount) && (
         <button type="button" disabled={busy} onClick={submit} data-testid="nightout-day-submit"
           className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-2xl bg-brand-800 px-3 text-base font-black text-white disabled:opacity-50">
-          <Send size={18} />{approval?.status === 'PENDING' ? '名單已更新，再次呈報' : approved ? '名單有異動，通知連長' : `呈報連長核定（禁止 ${banCount} 人）`}
+          <Send size={18} />{returned ? `改好了，重新呈報（禁止 ${banCount} 人）` : approval?.status === 'PENDING' ? '名單已更新，再次呈報' : approved ? '名單有異動，通知連長' : `呈報連長核定（禁止 ${banCount} 人）`}
         </button>
       )}
       {canApprove && needsCmd && (
@@ -128,6 +140,24 @@ export default function NightOutDayApprovalCard({
             : `核定 ${md} 外散宿名單（禁止 ${banCount} 人）`}
         </button>
       )}
+      {canApprove && approval && !returned && (
+        <button type="button" disabled={busy} onClick={() => { setReason(''); setReturning(true); }} data-testid="nightout-day-return"
+          className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl bg-white px-3 text-base font-black text-red-800 ring-2 ring-red-300 disabled:opacity-50">
+          <Undo2 size={18} />{approved ? '收回核定' : '退回名單'}
+        </button>
+      )}
+      <Sheet open={returning} title={approved ? `收回 ${md} 核定` : `退回 ${md} 名單`} onClose={() => setReturning(false)}>
+        <div className="space-y-3">
+          <p className="text-sm font-bold text-stone-800">
+            {approved ? '收回後，在你重新核定前，大家會變成不能外散／外宿。已經出營的人系統叫不回來，要另外聯絡。' : '退回後，假參或值星改好再重新呈報；你也可以直接核定。'}
+          </p>
+          <Input aria-label="退回原因" value={reason} maxLength={60} onChange={(e) => setReason(e.target.value)} placeholder="原因（可不填），例：少列一位衛哨" />
+          <div className="grid grid-cols-2 gap-2">
+            <Button variant="secondary" onClick={() => setReturning(false)}>取消</Button>
+            <Button variant="danger" disabled={busy} onClick={doReturn} data-testid="nightout-day-return-confirm">{approved ? '確定收回' : '確定退回'}</Button>
+          </div>
+        </div>
+      </Sheet>
       {!canApprove && !canSubmit && needsCmd && (
         <p className="text-xs font-semibold text-stone-600">外散宿管制與解除須由連長核定（目前為唯讀通知）。</p>
       )}

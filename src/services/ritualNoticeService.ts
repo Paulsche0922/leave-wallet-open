@@ -4,6 +4,7 @@ import {
 } from '../constants/indigenousTribes';
 import type { RitualCeremonySpec, RitualYearNotice, YMD } from '../types/models';
 import { nowIsoTaipei } from '../utils/taipeiTime';
+import { emitActivityNotice } from './activityNoticeService';
 import { C } from './collections';
 
 function noticeToDocData(n: RitualYearNotice, actorUid: string) {
@@ -58,6 +59,15 @@ export async function confirmPendingRitualNotice(
     pendingCandidate: null,
   };
   await setDoc(doc(db, C.ritualNotices, String(confirmed.applicableYear)), noticeToDocData(confirmed, actorUid));
+}
+
+/** 按錯時取消確認：改回待確認（日期內容保留），該年度暫停申請祭儀假；已核准的假單不動 */
+export async function unconfirmRitualYearNotice(db: Firestore, notice: RitualYearNotice, actorUid: string): Promise<void> {
+  await setDoc(doc(db, C.ritualNotices, String(notice.applicableYear)), noticeToDocData({ ...notice, status: 'PENDING_REVIEW', confirmedAt: null, confirmedBy: null }, actorUid));
+  await emitActivityNotice(db, {
+    personId: 'UNIT', personDisplayName: '全連', category: 'CHANGE', actorUid,
+    title: `取消確認 ${notice.applicableYear} 年祭儀日期`, detail: '重新確認前，暫時不能請這一年的祭儀假；已核准的不受影響',
+  });
 }
 
 /**

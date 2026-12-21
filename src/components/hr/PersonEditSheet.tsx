@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { db } from '../../config/firebase';
 import { usePersonSeniorityData } from '../../hooks/useCalendarAndCalculator';
 import { personName } from '../../hooks/useLedger';
-import { describePeriod, saveAbsencePeriods } from '../../services/absencePeriodService';
+import { comfortEffect, describePeriod, saveAbsencePeriods, submitAbsenceRequest } from '../../services/absencePeriodService';
 import { updatePersonProfile, type Actor } from '../../services/personnelService';
 import { approveSeniorityRequest, submitSeniorityCorrectionRequest } from '../../services/seniorityRequestService';
 import type { Personnel, PersonProfile, PersonSeniorityRecord, SeniorityCorrectionRequest } from '../../types/models';
@@ -58,10 +58,16 @@ function EditBody({ person, record, request, actor, onSaved }: {
         if (pending && isCmd) {
           await approveSeniorityRequest(db, { ...pending, proposedCommissionDate: profile.commissionDate!, absencePeriods: next }, { ...person, submittedProfile: profile, approvedProfile: profile }, actor.uid);
           extra = '，他送的年資修正也一併核定';
-        } else if (isCmd || actor.role === 'hr') {
+        } else if (isCmd) {
           await saveAbsencePeriods(db, { personId: person.personId, record: baseRecord, absencePeriods: next, actorUid: actor.uid,
-            note: `${isCmd ? '連長' : '假參'}${brk ? `設定：${describePeriod(brk)}` : '刪除退伍再入營中斷期間'}` });
+            note: `連長${brk ? `設定：${describePeriod(brk)}` : '刪除退伍再入營中斷期間'}` });
           extra = '，再入營日期已更新';
+        } else if (actor.role === 'hr') {
+          const added = next.find((a) => a.kind === 'SUSPENSION_BREAK');
+          const change = brk && added ? { action: 'ADD' as const, period: added } : { action: 'DELETE' as const, period: before.find((a) => a.kind === 'SUSPENSION_BREAK')! };
+          await submitAbsenceRequest(db, actor.uid, { ...change, personId: person.personId, personDisplayName: `${profile.rank} ${profile.name}`,
+            effect: comfortEffect({ ...person, approvedProfile: profile }, baseRecord, change) });
+          extra = '，再入營日期已呈核給連長';
         } else {
           await submitSeniorityCorrectionRequest(db, {
             personId: person.personId, personDisplayName: `${profile.rank} ${profile.name}`, department: profile.department,

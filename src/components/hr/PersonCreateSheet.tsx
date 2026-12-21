@@ -7,7 +7,7 @@ import { MANUAL_OPENING_COMFORT_MAX_YEAR } from '../../utils/annualComfortQuotaR
 import { currentYearTaipei, resolveYearInput } from '../../utils/taipeiTime';
 import type { PersonProfile } from '../../types/models';
 import { Button, Field, Input, Notice, Sheet } from '../ui';
-import { saveAbsencePeriods, describePeriod } from '../../services/absencePeriodService';
+import { saveAbsencePeriods, describePeriod, submitAbsenceRequest } from '../../services/absencePeriodService';
 import { submitSeniorityCorrectionRequest } from '../../services/seniorityRequestService';
 import { emptyReenlist, reenlistBreak, validateReenlist } from '../../utils/reenlistEngine';
 import ProfileForm, { emptyProfile, validateProfile } from '../onboarding/ProfileForm';
@@ -50,14 +50,17 @@ export default function PersonCreateSheet({ open, onClose, actor, existingPhones
     setBusy(true);
     try {
       const personId = await createPersonSingle(db, { phone: p, rollcallPersonId: rollcallId || null, profile, openingYear: resolved.year, comfortQuota: c, carryIn: null }, actor);
-      // 再入營中斷期間：連長／假參直接設定；管理者沒有這個權限，改送年資修正給假參初審、連長複審
+      // 再入營中斷期間會影響慰假：連長直接設定；假參呈核給連長；管理者送年資修正給假參初審、連長複審
       const brk = profile.serviceType === 'VOLUNTEER' ? reenlistBreak(reenlist) : null;
       let breakNote = '';
       if (brk) {
         try {
-          if (actor.role === 'commander' || actor.role === 'hr') {
+          if (actor.role === 'commander') {
             await saveAbsencePeriods(db, { personId, record: null, absencePeriods: [brk], note: `建檔設定：${describePeriod(brk)}`, actorUid: actor.uid });
             breakNote = '，已設定再入營中斷期間';
+          } else if (actor.role === 'hr') {
+            await submitAbsenceRequest(db, actor.uid, { personId, personDisplayName: `${profile.rank} ${profile.name}`, action: 'ADD', period: brk, effect: '' });
+            breakNote = '，再入營中斷期間已呈核給連長';
           } else {
             await submitSeniorityCorrectionRequest(db, {
               personId, personDisplayName: `${profile.rank} ${profile.name}`, department: profile.department,

@@ -2,10 +2,11 @@ import { useState } from 'react';
 import { Clock, Megaphone, Trash2 } from 'lucide-react';
 import type { PageProps } from '../../App';
 import { db } from '../../config/firebase';
-import { approveEarlyRelease, removeEarlyRelease, saveEarlyRelease, useEarlyReleases } from '../../services/earlyReleaseService';
+import { removeEarlyRelease, saveEarlyRelease, useEarlyReleases } from '../../services/earlyReleaseService';
 import { EARLY_RELEASE_TIMES } from '../../utils/earlyReleaseEngine';
 import { dowLabel, todayTaipei } from '../../utils/taipeiTime';
 import type { YMD } from '../../types/models';
+import EarlyReleaseBanner from '../hub/EarlyReleaseBanner';
 import { Button, Card, Empty, Input, Notice } from '../ui';
 
 const md = (d: YMD) => `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}（${dowLabel(d)}）`;
@@ -20,7 +21,7 @@ export default function EarlyReleasePage({ session }: PageProps) {
   const canApprove = role === 'commander' || (role === 'manager' && session.config.commanderDelegating);
   const all = useEarlyReleases();
   const today = todayTaipei();
-  const list = all.filter((r) => r.date >= today);
+  const list = canApprove ? [] : all.filter((r) => r.date >= today); // 核定人用下方可核定、改時間、刪除的卡片
   const [date, setDate] = useState<YMD>('');
   const [time, setTime] = useState('12:00');
   const [note, setNote] = useState('');
@@ -59,7 +60,8 @@ export default function EarlyReleasePage({ session }: PageProps) {
         </div>
       </Card>
 
-      <Card title="已設定的日子">
+      <EarlyReleaseBanner reviewOnly canApprove={canApprove} uid={uid} />
+      {!canApprove && <Card title="已設定的日子">
         {list.length === 0 ? <Empty>還沒有</Empty> : (
           <ul className="divide-y divide-stone-100">
             {list.map((r) => (
@@ -69,8 +71,7 @@ export default function EarlyReleasePage({ session }: PageProps) {
                   <div className="text-xs font-bold text-stone-500">{r.status === 'APPROVED' ? '✅ 連長已核定・不扣假' : '⏳ 待連長核定'}{r.note ? `・${r.note}` : ''}</div>
                 </div>
                 <div className="flex gap-2">
-                  {canApprove && r.status === 'PENDING' && <Button onClick={() => run(() => approveEarlyRelease(db, uid, r.date), `已核定 ${md(r.date)}`)}>核定</Button>}
-                  {(canApprove || (r.status === 'PENDING' && r.proposedBy === uid)) && (
+                  {r.status === 'PENDING' && r.proposedBy === uid && (
                     <button type="button" aria-label="取消這天" onClick={() => window.confirm(`取消 ${md(r.date)} 的提早放假？`) && run(() => removeEarlyRelease(db, r.date), `已取消 ${md(r.date)}`)}
                       className="tap flex h-11 items-center gap-1 rounded-xl bg-white px-3 text-sm font-bold text-rose-700 ring-1 ring-rose-200"><Trash2 size={16} />取消</button>
                   )}
@@ -79,7 +80,7 @@ export default function EarlyReleasePage({ session }: PageProps) {
             ))}
           </ul>
         )}
-      </Card>
+      </Card>}
     </div>
   );
 }

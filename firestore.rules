@@ -229,9 +229,8 @@ service cloud.firestore {
     // ---------- 慰假計算機：已核定不在職／先前服役年資紀錄 ＆ 年資資料修正申請（假參初審 → 連長複審）----------
     match /lw_absence_records/{pid} {
       allow read: if isStaff() || ownsPerson(pid);
-      // 連長可改全部；假參只能設定不在營期間（留停、受訓等），不能動先前服役段
-      allow create, update: if (isCommander()
-          || (roleIn(['hr']) && request.resource.data.priorSegments == (resource == null ? [] : resource.data.priorSegments)))
+      // 會影響慰勞假天數：只有連長能寫；假參新增或刪除一律走 lw_absence_requests 呈核
+      allow create, update: if isCommander()
         && request.resource.data.keys().hasOnly(['personId', 'priorSegments', 'absencePeriods', 'lastChangeNote', 'updatedBy', 'updatedAt'])
         && (!('lastChangeNote' in request.resource.data) || isStr(request.resource.data.lastChangeNote, 0, 300))
         && request.resource.data.absencePeriods.size() <= 60
@@ -241,6 +240,31 @@ service cloud.firestore {
         && request.resource.data.absencePeriods is list
         && stamped(request.resource.data);
       allow delete: if false;
+    }
+
+    // 假參呈核：新增或刪除一段不在營期間。連長核定時同批寫入 lw_absence_records
+    match /lw_absence_requests/{reqId} {
+      allow read: if isStaff();
+      allow create: if roleIn(['hr']) && validAbsenceRequest(request.resource.data) && stamped(request.resource.data)
+        && request.resource.data.status == 'PENDING' && request.resource.data.proposedBy == uid()
+        && request.resource.data.decidedBy == null && request.resource.data.returnReason == '';
+      allow update: if isCommander() && resource.data.status == 'PENDING'
+        && validAbsenceRequest(request.resource.data) && stamped(request.resource.data)
+        && request.resource.data.status in ['APPROVED', 'RETURNED'] && request.resource.data.decidedBy == uid()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'returnReason', 'decidedBy', 'updatedBy', 'updatedAt']);
+      // 假參可撤回還沒核定的，或收掉已看過的退回
+      allow delete: if roleIn(['hr']) && resource.data.status in ['PENDING', 'RETURNED'];
+    }
+
+    function validAbsenceRequest(d) {
+      let k = ['personId', 'personDisplayName', 'action', 'period', 'effect', 'status', 'returnReason', 'proposedBy', 'decidedBy', 'updatedBy', 'updatedAt'];
+      return d.size() == k.size() && d.keys().hasAll(k)
+        && isStr(d.personId, 1, 64) && isStr(d.personDisplayName, 1, 40)
+        && d.action in ['ADD', 'DELETE'] && isStr(d.effect, 0, 200) && isStr(d.returnReason, 0, 100)
+        && d.period is map && d.period.keys().hasOnly(['id', 'kind', 'startDate', 'endDate', 'returnDate', 'note'])
+        && isStr(d.period.id, 1, 64) && isStr(d.period.note, 0, 100)
+        && d.period.kind in ['TRAINING', 'PARENTAL_LEAVE', 'STUDY_LEAVE', 'HOSPITAL', 'SUSPENSION_BREAK']
+        && isYmd(d.period.startDate) && isYmd(d.period.endDate) && d.period.startDate <= d.period.endDate;
     }
 
     match /lw_seniority_requests/{reqId} {
@@ -1334,11 +1358,16 @@ service cloud.firestore {
         (roleIn(['commander', 'manager']) && request.resource.data.status == 'APPROVED'
           && request.resource.data.approvedByName == myRosterName()
           && request.resource.data.changedAfterApproval == false)
-        // 值星／假參呈報：未核定 → PENDING；已核定 → 維持核定、只標記有異動
+        // 連長／代理管理者退回呈報，或收回已核定的名單
+        || (roleIn(['commander', 'manager']) && request.resource.data.status == 'RETURNED'
+          && resource != null && resource.data.status in ['PENDING', 'APPROVED']
+          && changed().hasOnly(['status', 'approvedByName', 'changedAfterApproval', 'returnReason', 'updatedBy', 'updatedAt'])
+          && request.resource.data.approvedByName == '' && request.resource.data.changedAfterApproval == false)
+        // 值星／假參呈報：未核定（含被退回）→ PENDING；已核定 → 維持核定、只標記有異動
         || ((roleIn(['commander', 'hr']) || isOnDuty())
           && request.resource.data.submittedByName == myRosterName()
           && request.resource.data.submittedByLabel in ['連長', '假參', '值星官', '值星班長']
-          && ((resource == null || resource.data.status == 'PENDING')
+          && ((resource == null || resource.data.status in ['PENDING', 'RETURNED'])
                 ? (request.resource.data.status == 'PENDING' && request.resource.data.approvedByName == ''
                    && request.resource.data.changedAfterApproval == false)
                 : (request.resource.data.status == 'APPROVED'
@@ -1347,10 +1376,11 @@ service cloud.firestore {
       allow delete: if false;
     }
     function validNightOutDay(day, d) {
-      return d.size() == 9
+      return d.size() == (d.status == 'RETURNED' ? 10 : 9)
         && d.keys().hasOnly(['date', 'status', 'submittedByLabel', 'submittedByName', 'approvedByName', 'banCount',
-             'changedAfterApproval', 'updatedBy', 'updatedAt'])
-        && isYmd(day) && d.date == day && d.status in ['PENDING', 'APPROVED']
+             'changedAfterApproval', 'returnReason', 'updatedBy', 'updatedAt'])
+        && isYmd(day) && d.date == day && d.status in ['PENDING', 'APPROVED', 'RETURNED']
+        && (d.status == 'RETURNED' ? isStr(d.returnReason, 0, 60) : !('returnReason' in d))
         && d.submittedByLabel in ['', '連長', '假參', '值星官', '值星班長']
         && isStr(d.submittedByName, 0, 40) && isStr(d.approvedByName, 0, 40)
         && d.banCount is int && d.banCount >= 0 && d.changedAfterApproval is bool;
@@ -1535,9 +1565,9 @@ service cloud.firestore {
       allow create: if validEarlyRelease(date, request.resource.data) && request.resource.data.proposedBy == uid()
         && ((request.resource.data.status == 'PENDING' && request.resource.data.approvedBy == null && isStaff())
             || (request.resource.data.status == 'APPROVED' && request.resource.data.approvedBy == uid() && canFinalApprove()));
-      allow update: if canFinalApprove() && resource.data.status == 'PENDING' && request.resource.data.status == 'APPROVED'
-        && request.resource.data.approvedBy == uid() && changed().hasOnly(['status', 'approvedBy', 'updatedBy', 'updatedAt'])
-        && stamped(request.resource.data);
+      // 核定提議，或核定後改放假時間
+      allow update: if canFinalApprove() && validEarlyRelease(date, request.resource.data) && request.resource.data.status == 'APPROVED'
+        && request.resource.data.approvedBy == uid() && changed().hasOnly(['status', 'approvedBy', 'departTime', 'updatedBy', 'updatedAt']);
       allow delete: if canFinalApprove() || (isStaff() && resource.data.status == 'PENDING' && resource.data.proposedBy == uid());
     }
 

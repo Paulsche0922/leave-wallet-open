@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { collection, deleteDoc, doc, onSnapshot, serverTimestamp, setDoc, updateDoc, type Firestore } from 'firebase/firestore';
 import { db } from '../config/firebase';
+import { emitActivityNotice, fmtMd } from './activityNoticeService';
 import { C } from './collections';
 import { setEarlyReleaseRegistry, type EarlyRelease } from '../utils/earlyReleaseEngine';
 import type { YMD } from '../types/models';
@@ -39,9 +40,19 @@ export async function saveEarlyRelease(fs: Firestore, uid: string, opts: { date:
     updatedBy: uid, updatedAt: serverTimestamp(),
   });
 }
-export async function approveEarlyRelease(fs: Firestore, uid: string, date: YMD) {
-  await updateDoc(doc(fs, C.earlyRelease, date), { status: 'APPROVED', approvedBy: uid, updatedBy: uid, updatedAt: serverTimestamp() });
+/** 核定提議（可順便改時間），或修改已核定的時間 */
+export async function decideEarlyRelease(fs: Firestore, uid: string, r: EarlyRelease, departTime: string) {
+  await updateDoc(doc(fs, C.earlyRelease, r.date), { status: 'APPROVED', approvedBy: uid, departTime, updatedBy: uid, updatedAt: serverTimestamp() });
+  await notice(fs, uid, r.date, r.status === 'PENDING' ? '連長核定全連提早放假' : '連長修改全連提早放假時間', r.departTime === departTime ? `${departTime} 放假，不扣假` : `${r.departTime} 改成 ${departTime} 放假，不扣假`);
 }
+/** 核定人退回提議，或刪除已核定的那一天 */
+export async function dropEarlyRelease(fs: Firestore, uid: string, r: EarlyRelease) {
+  await removeEarlyRelease(fs, r.date);
+  await notice(fs, uid, r.date, r.status === 'PENDING' ? '連長退回全連提早放假提議' : '連長刪除全連提早放假', '維持原本的放假時間');
+}
+const notice = (fs: Firestore, uid: string, date: YMD, title: string, detail: string) => emitActivityNotice(fs, {
+  personId: 'UNIT', personDisplayName: '全連', category: 'CHANGE', title: `${title}（${fmtMd(date)}）`, detail, actorUid: uid,
+});
 export async function removeEarlyRelease(fs: Firestore, date: YMD) {
   await deleteDoc(doc(fs, C.earlyRelease, date));
 }

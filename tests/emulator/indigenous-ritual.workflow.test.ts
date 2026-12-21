@@ -3,7 +3,7 @@ import { assertFails, assertSucceeds, type RulesTestEnvironment } from '@firebas
 import { deleteDoc, doc, getDoc } from 'firebase/firestore';
 import { asUser, makeEnv, personSeed, profile, seedBase, seedDoc, U } from './helpers';
 import { updatePersonProfile } from '../../src/services/personnelService';
-import { saveVerifiedRitualYearNotice } from '../../src/services/ritualNoticeService';
+import { confirmPendingRitualNotice, saveVerifiedRitualYearNotice, unconfirmRitualYearNotice } from '../../src/services/ritualNoticeService';
 import { buildWeeklyScheduleDraft, validateAndApplyLeaveReport } from '../../src/utils/weeklyScheduleEngine';
 import { saveWeeklySchedulesBatch, submitWeeklyLeaveReport } from '../../src/services/weeklyScheduleService';
 import { finalApproveWeeklySchedule } from '../../src/services/leaveApprovalService';
@@ -174,5 +174,18 @@ describe('原住民族歲時祭儀假：僅限假參人工填入／更正、跨�
     const w2027 = buildWalletYear({ personId: 'p-m1', year: 2027, history: [], records: allRecs, opening: null, isIndigenous: true });
     expect(w2026.rows.find((r) => r.leaveType === 'INDIGENOUS')).toMatchObject({ usedDays: 2, remaining: 1 });
     expect(w2027.rows.find((r) => r.leaveType === 'INDIGENOUS')).toMatchObject({ usedDays: 1, remaining: 2 });
+  });
+  it('按錯確認：假參與連長都能取消並重新確認，內容保留；其他人不行', async () => {
+    const cer = [{ id: '2027-A', tribe: '阿美族', name: '年祭', startDate: '2027-07-01', endDate: '2027-07-02' }] as unknown as RitualYearNotice['ceremonies'];
+    const d = (k: keyof typeof U) => asUser(env, U[k].uid, U[k].phone);
+    const read = async () => (await getDoc(doc(d('hr'), 'lw_ritual_notices/2027'))).data() as RitualYearNotice;
+    await saveVerifiedRitualYearNotice(d('hr'), { applicableYear: 2027, title: '公告', docNumber: '1', publishedDate: '2026-07-09', isAmendment: false, amendmentNote: '', ceremonies: cer }, U.hr.uid);
+    await assertFails(unconfirmRitualYearNotice(d('mgr'), await read(), U.mgr.uid));
+    for (const k of ['hr', 'cmd'] as const) {
+      await assertSucceeds(unconfirmRitualYearNotice(d(k), await read(), U[k].uid));
+      expect(await read()).toMatchObject({ status: 'PENDING_REVIEW', confirmedBy: null, ceremonies: cer });
+      await assertSucceeds(confirmPendingRitualNotice(d(k), await read(), U[k].uid));
+      expect((await read()).status).toBe('CONFIRMED');
+    }
   });
 });

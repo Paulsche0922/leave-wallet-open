@@ -1,5 +1,5 @@
 import {
-  BookOpen, Calculator, CalendarRange, CheckSquare, ChevronLeft, ClipboardList, LogOut, Moon, Scale, Settings,
+  BookOpen, Calculator, CalendarRange, CalendarSearch, CheckSquare, ChevronLeft, ChevronRight, ClipboardList, LogOut, Moon, Scale, Settings,
   ShieldCheck, Users,
 } from 'lucide-react';
 import HonorCelebration, { HonorBoardCard } from './components/hub/HonorCelebration';
@@ -32,6 +32,8 @@ import RollcallMasterRunner, { isRollcallStaff } from './components/rollcall/Rol
 import MyProfileCard from './components/hub/MyProfileCard';
 import RollcallSyncBackfillRunner from './components/rollcall/RollcallSyncBackfillRunner';
 import ReportDeadlineAlert from './components/leave/ReportDeadlineAlert';
+import DailyLeaveBoardPage from './components/hr/DailyLeaveBoardPage';
+import AbsenceRequestBanner from './components/hub/AbsenceRequestBanner';
 import EarlyReleaseBanner from './components/hub/EarlyReleaseBanner';
 import DischargeHomeBanner from './components/hub/DischargeHomeBanner';
 import { setAdvanceOffsetScope } from './services/advanceOffsetService';
@@ -48,6 +50,7 @@ const NAV: NavItem[] = [
   { route: 'rules', label: '規則', desc: '休假規定查詢', icon: <Scale size={26} />, tone: 'bg-stone-50 text-stone-900 ring-stone-200', cap: 'VIEW_OWN_WALLET' },
   { route: 'duty', label: '值星看板', desc: '今日放收假與在營', icon: <ShieldCheck size={26} />, tone: 'bg-teal-50 text-teal-950 ring-teal-200', cap: 'VIEW_DUTY_BOARD' },
   { route: 'review', label: '簽核', desc: '審核假單與週表', icon: <CheckSquare size={26} />, tone: 'bg-rose-50 text-rose-950 ring-rose-200', cap: 'INITIAL_REVIEW' },
+  { route: 'daily', label: '今天全連假況', desc: '誰請假、時間、事由，可篩選', icon: <CalendarSearch size={26} />, tone: '', cap: 'VIEW_ALL_WALLETS' }, // 首頁用整條大按鈕，不放方塊
   { route: 'people', label: '人事', desc: '名冊、密碼重設、匯入、離退', icon: <Users size={26} />, tone: 'bg-violet-50 text-violet-950 ring-violet-200', cap: 'VIEW_ALL_WALLETS' },
   { route: 'admin', label: '連長設定', desc: '權限、密碼重設、處罰、對應', icon: <Settings size={26} />, tone: 'bg-orange-50 text-orange-950 ring-orange-200', cap: 'MANAGE_ROLES' },
 ];
@@ -130,13 +133,22 @@ function SignedIn({ session, route, param }: { session: ReturnType<typeof useSes
         {(session.account!.role === 'commander' || (session.account!.role === 'manager' && session.config.commanderDelegating)) && (
           <>{session.account!.role === 'commander' && <CarryoverAutoRunner uid={session.account!.uid} rules={session.rules} />}<OverdueAutoDeductRunner uid={session.account!.uid} role={session.account!.role} delegating={session.config.commanderDelegating} rules={session.rules} /><RollcallSyncBackfillRunner /></>
         )}
-        {can(roles, 'VIEW_DUTY_BOARD') && <RollcallMasterRunner staff={isRollcallStaff(session.account!.role)} />}
-        {!current && <EarlyReleaseBanner canApprove={session.account!.role === 'commander' || (session.account!.role === 'manager' && session.config.commanderDelegating)} />}
+        {can(roles, 'VIEW_DUTY_BOARD') && <RollcallMasterRunner staff={isRollcallStaff(session.account!.role)} autoJoinUid={['commander', 'manager', 'hr'].includes(session.account!.role) ? session.account!.uid : null} />}
+        {!current && <AbsenceRequestBanner role={session.account!.role} uid={session.account!.uid} />}
+        {!current && <EarlyReleaseBanner uid={session.account!.uid} canApprove={session.account!.role === 'commander' || (session.account!.role === 'manager' && session.config.commanderDelegating)} />}
         {!current && session.person && <DischargeHomeBanner person={session.person} uid={session.account!.uid} rules={session.rules} />}
         {!current && session.account!.role === 'hr' && <RitualYearReminder uid={session.account!.uid} />}
+        {!current && can(roles, 'VIEW_ALL_WALLETS') && (
+          <button type="button" onClick={() => go('daily')} data-testid="home-daily-board"
+            className="flex min-h-[72px] w-full items-center gap-3 rounded-2xl bg-brand-800 px-4 text-left text-white shadow-md active:scale-[0.99]">
+            <CalendarSearch size={28} />
+            <span className="flex-1"><span className="block text-lg font-black">今天全連假況</span><span className="block text-sm font-semibold text-brand-100">誰請假、時間、事由，可篩選</span></span>
+            <ChevronRight size={22} />
+          </button>
+        )}
         {!current && <ReportDeadlineAlert entries={notes.pendingReports} />}
         {!current && <HonorBoardCard />}
-        {!current && <HomeLauncher items={items} badges={notes.badges} newsCount={notes.feed.length} uid={session.account!.uid} activityNotices={notes.activityNotices} activityUnreadCount={notes.activityUnreadCount} onMarkActivityRead={notes.markActivityRead} />}
+        {!current && <HomeLauncher items={items.filter((n) => n.route !== 'daily')} badges={notes.badges} newsCount={notes.feed.length} uid={session.account!.uid} activityNotices={notes.activityNotices} activityUnreadCount={notes.activityUnreadCount} onMarkActivityRead={notes.markActivityRead} />}
         {!current && session.person && <MyProfileCard person={session.person} uid={session.account!.uid} />}
         {current?.route === 'wallet' && <UpdatesFeed feed={notes.feed} markSeen={notes.markSeen} />}
         {current?.route === 'wallet' && <WalletPage {...ctx} />}
@@ -145,6 +157,7 @@ function SignedIn({ session, route, param }: { session: ReturnType<typeof useSes
         {current?.route === 'calculator' && <ComfortCalculatorPage {...ctx} />}
         {current?.route === 'duty' && <DutyPage {...ctx} />}
         {current?.route === 'review' && <ApprovalWorkbenchPage {...ctx} />}
+        {current?.route === 'daily' && <DailyLeaveBoardPage {...ctx} />}
         {current?.route === 'people' && <HrHubPage {...ctx} />}
         {current?.route === 'admin' && <CommanderHubPage {...ctx} />}
         {current?.route === 'rules' && <RulesPage {...ctx} />}

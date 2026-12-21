@@ -4,35 +4,39 @@ import { db } from '../config/firebase';
 import type { YMD } from '../types/models';
 import type { DutyNightOutSetterLabel } from '../utils/nightOutEligibilityEngine';
 import { isValidYmd } from '../utils/taipeiTime';
+import { emitActivityNotice, fmtMd } from './activityNoticeService';
 import { C } from './collections';
 
 /**
  * 每日外散宿名單核定（lw_nightout_day_approvals/{date}）：
  * 值星官／值星班長／假參設定好當日勤務禁止 → 「呈報連長」(PENDING) → 連長（或代理管理者）核定 (APPROVED) 後，
- * 其他人當晚才可外散／外宿。核定後再異動只標記 changedAfterApproval，不收回已放行的人。
+ * 其他人當晚才可外散／外宿。核定後值星／假參再異動只標記 changedAfterApproval，不收回已放行的人。
+ * 連長（或代理管理者）可退回呈報、也可收回已核定的名單 (RETURNED)：當晚恢復「未核定」，改好再呈報或直接重新核定。
  */
 export interface NightOutDayApproval {
   date: YMD;
-  status: 'PENDING' | 'APPROVED';
+  status: 'PENDING' | 'APPROVED' | 'RETURNED';
   submittedByLabel: DutyNightOutSetterLabel | '';
   submittedByName: string;
   approvedByName: string;
   banCount: number;
   changedAfterApproval: boolean;
+  /** 退回／收回說明（只有 RETURNED 才有） */
+  returnReason: string;
 }
 
 export const needsNightOutDayReview = (a: NightOutDayApproval | null | undefined): boolean =>
   Boolean(a && (a.status === 'PENDING' || a.changedAfterApproval));
 
 function parse(raw: Record<string, unknown> | undefined, date: YMD): NightOutDayApproval | null {
-  if (!raw || (raw.status !== 'PENDING' && raw.status !== 'APPROVED')) return null;
+  if (!raw || (raw.status !== 'PENDING' && raw.status !== 'APPROVED' && raw.status !== 'RETURNED')) return null;
   const str = (v: unknown) => (typeof v === 'string' ? v : '');
   return {
     date, status: raw.status,
     submittedByLabel: str(raw.submittedByLabel) as NightOutDayApproval['submittedByLabel'],
     submittedByName: str(raw.submittedByName), approvedByName: str(raw.approvedByName),
     banCount: typeof raw.banCount === 'number' ? raw.banCount : 0,
-    changedAfterApproval: raw.changedAfterApproval === true,
+    changedAfterApproval: raw.changedAfterApproval === true, returnReason: str(raw.returnReason),
   };
 }
 
@@ -98,5 +102,25 @@ export async function approveNightOutDay(firestore: Firestore, opts: {
     submittedByLabel: opts.current?.submittedByLabel ?? '', submittedByName: opts.current?.submittedByName ?? '',
     approvedByName: approverName, banCount: opts.banCount, changedAfterApproval: false,
     updatedBy: opts.actorUid, updatedAt: serverTimestamp(),
+  });
+}
+
+/** 連長（或代理管理者）：退回呈報，或收回已核定的名單；當晚恢復未核定，其他人不能外散宿 */
+export async function returnNightOutDay(firestore: Firestore, opts: {
+  date: YMD; current: NightOutDayApproval; reason: string; actorUid: string;
+}): Promise<void> {
+  if (opts.current.status === 'RETURNED') throw new Error('這份名單已經退回');
+  const recall = opts.current.status === 'APPROVED';
+  const reason = opts.reason.trim().slice(0, 60);
+  await setDoc(doc(firestore, C.nightOutDayApprovals, opts.date), {
+    date: opts.date, status: 'RETURNED',
+    submittedByLabel: opts.current.submittedByLabel, submittedByName: opts.current.submittedByName,
+    approvedByName: '', banCount: opts.current.banCount, changedAfterApproval: false, returnReason: reason,
+    updatedBy: opts.actorUid, updatedAt: serverTimestamp(),
+  });
+  await emitActivityNotice(firestore, {
+    personId: 'UNIT', personDisplayName: '全連', category: 'CHANGE',
+    title: recall ? `連長收回已核定的外散宿名單（${fmtMd(opts.date)}）` : `連長退回外散宿名單（${fmtMd(opts.date)}）`,
+    detail: `${reason ? `原因：${reason}｜` : ''}重新核定前不能外散／外宿`, actorUid: opts.actorUid,
   });
 }

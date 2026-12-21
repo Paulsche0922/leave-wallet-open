@@ -15,6 +15,8 @@ import {
   useAllActivityNotices, usePersonActivityNotices,
 } from '../services/activityNoticeService';
 import { useNightOutBanProposals } from '../services/nightOutBanProposalService';
+import { useEarlyReleases } from '../services/earlyReleaseService';
+import { useAbsenceRequests } from '../services/absencePeriodService';
 import { needsNightOutDayReview, useUpcomingNightOutDayApprovals } from '../services/nightOutDayApprovalService';
 import { useUpcomingPendingDirectives } from '../services/nightOutDirectiveService';
 import { useDateDutyNightOutBans, useUpcomingPendingDutyBans } from '../services/nightOutPolicyService';
@@ -57,6 +59,8 @@ export function useHomeBadges(opts: { uid: string; personId: string; roles: read
   const canFinal = opts.role === 'commander' || (opts.role === 'manager' && opts.delegating);
   const today = todayTaipei();
   const pendingOffsets = useAdvanceOffsets(canFinal).filter((o) => o.status === 'PENDING').length;
+  const pendingEarly = useEarlyReleases(canFinal).filter((r) => r.status === 'PENDING' && r.date >= today).length;
+  const pendingAbsence = useAbsenceRequests(opts.role === 'commander').filter((r) => r.status === 'PENDING').length;
   const allSchedules = useAllSchedules(staff, false);
   const ownOnly = useOwnSchedules(personId, !staff);
   const myReqs = usePersonLeaveRequests(personId).data;
@@ -89,11 +93,11 @@ export function useHomeBadges(opts: { uid: string; personId: string; roles: read
   const pendingBanProposals = useNightOutBanProposals(opts.role === 'commander' || opts.role === 'hr' ? { kind: 'pending' } : null).list;
   const nightOutDayTodo = useMemo(() => {
     if (!watchNightOut) return 0;
-    const dates = new Set(upcomingDayApprovals.filter(needsNightOutDayReview).map((a) => a.date));
+    const dates = new Set(upcomingDayApprovals.filter((a) => needsNightOutDayReview(a) || (opts.role === 'hr' && a.status === 'RETURNED')).map((a) => a.date));
     const todayAp = upcomingDayApprovals.find((a) => a.date === today);
     if (todayDutyBans.length > 0 && todayAp?.status !== 'APPROVED') dates.add(today);
     return dates.size;
-  }, [watchNightOut, upcomingDayApprovals, todayDutyBans.length, today]);
+  }, [watchNightOut, upcomingDayApprovals, todayDutyBans.length, today, opts.role]);
   const extraReqTodo = opts.role === 'commander' || opts.role === 'hr'
     ? pendingBanProposals.length + upcomingPendingBans.length + upcomingPendingDirs.length
     : 0;
@@ -124,7 +128,7 @@ export function useHomeBadges(opts: { uid: string; personId: string; roles: read
     if (staff) {
       const st = (x: { status: string }) => x.status === 'PENDING_HR' || (canFinal && x.status === 'PENDING_COMMANDER');
       const otherCount = allSchedules.data.filter(st).length + allReqs.filter((r: LeaveRequest) => st(r) || (opts.role === 'commander' && r.status === 'AWAITING_BATTALION')).length
-        + allSwaps.filter(st).length + seniority.filter(st).length + pendingOffsets;
+        + allSwaps.filter(st).length + seniority.filter(st).length + pendingOffsets + pendingEarly + pendingAbsence;
       const n = otherCount + nightOutTodo;
       if (n) {
         const hint = nightOutTodo > 0 && otherCount === 0 ? '外散宿待確認' : nightOutTodo > 0 ? '待審核／含外散宿' : '待審核';
@@ -139,7 +143,7 @@ export function useHomeBadges(opts: { uid: string; personId: string; roles: read
     }
     if (pendingProfiles) out.people = { count: pendingProfiles, hint: '待核定身分' };
     return out;
-  }, [feed, mySchedules, mySwaps, personId, staff, canFinal, pendingOffsets, allSchedules.data, allReqs, allSwaps, seniority, people, opts.role, nightOutTodo, swapWatcher, swapSeen]);
+  }, [feed, mySchedules, mySwaps, personId, staff, canFinal, pendingOffsets, pendingEarly, pendingAbsence, allSchedules.data, allReqs, allSwaps, seniority, people, opts.role, nightOutTodo, swapWatcher, swapSeen]);
 
   const markSeen = useCallback(() => {
     const now = Date.now();

@@ -270,6 +270,12 @@ describe('全連提早放假 lw_early_release', () => {
     await assertSucceeds(setDoc(doc(db('cmd'), 'lw_early_release/2027-02-12'), d({ date: '2027-02-12', status: 'APPROVED', proposedBy: 'u-cmd', approvedBy: 'u-cmd', updatedBy: 'u-cmd' })));
     await assertFails(setDoc(doc(db('cmd'), 'lw_early_release/2027-02-13'), d({ date: '2027-02-13', departTime: '20:00', status: 'APPROVED', proposedBy: 'u-cmd', approvedBy: 'u-cmd', updatedBy: 'u-cmd' })));
     await assertFails(deleteDoc(doc(db('hr'), 'lw_early_release/2027-02-12')));
+    // 核定後連長可改時間、可刪除；假參不行；不能趁改時間動說明或填怪時間
+    const edit = (k: 'cmd' | 'hr', o: object) => updateDoc(doc(db(k), 'lw_early_release/2027-02-12'), { status: 'APPROVED', approvedBy: `u-${k}`, updatedBy: `u-${k}`, updatedAt: serverTimestamp(), ...o });
+    await assertFails(edit('hr', { departTime: '10:00' }));
+    await assertFails(edit('cmd', { departTime: '20:00' }));
+    await assertFails(edit('cmd', { note: '改說明' }));
+    await assertSucceeds(edit('cmd', { departTime: '10:00' }));
     await assertSucceeds(deleteDoc(doc(db('cmd'), 'lw_early_release/2027-02-12')));
   });
 });
