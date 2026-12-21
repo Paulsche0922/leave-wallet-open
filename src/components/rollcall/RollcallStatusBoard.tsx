@@ -5,7 +5,7 @@ export const STATUS_META: Record<RosterMatchStatus, { dot: string; label: string
   MATCHED: { dot: '🟢', label: '已對上', hint: '休假會自動帶到點名簿', tile: 'bg-emerald-50 text-emerald-950 ring-emerald-300' },
   PROPOSED: { dot: '🟡', label: '建議對上', hint: '直接按上方「對上」即可', tile: 'bg-yellow-50 text-yellow-950 ring-yellow-400' },
   NEEDS_REVIEW: { dot: '🟠', label: '同名／階級不同', hint: '選好存摺人員即可直接對上', tile: 'bg-orange-50 text-orange-950 ring-orange-300' },
-  TO_CREATE: { dot: '⚪', label: '存摺沒有此人', hint: '還沒開通休假存摺，點名要人工點', tile: 'bg-stone-50 text-stone-500 ring-stone-200' },
+  TO_CREATE: { dot: '⚪', label: '存摺沒有此人', hint: '還沒開通休假存摺；已離開本連的人點一下可移除', tile: 'bg-stone-50 text-stone-500 ring-stone-200' },
 };
 const ORDER: RosterMatchStatus[] = ['MATCHED', 'PROPOSED', 'NEEDS_REVIEW', 'TO_CREATE'];
 
@@ -26,10 +26,10 @@ export function RollcallLegend({ counts, filter, onFilter }: {
   );
 }
 
-/** 依點名簿排組分區的人名方塊，顏色＝對應狀態；「建議對上」可點選，「已對上」可點解除 */
-export default function RollcallStatusBoard({ rows, picked, onToggle, onTapMatched, filter }: {
+/** 依點名簿排組分區的人名方塊，顏色＝對應狀態；「建議對上」可點選，「已對上」可點解除，「存摺沒有此人」可點移除 */
+export default function RollcallStatusBoard({ rows, picked, onToggle, onTapMatched, onTapUnknown, filter }: {
   rows: readonly RosterMatchRow[]; picked: ReadonlySet<string>; onToggle?: (rosterId: string) => void;
-  onTapMatched?: (row: RosterMatchRow) => void; filter: RosterMatchStatus | null;
+  onTapMatched?: (row: RosterMatchRow) => void; onTapUnknown?: (row: RosterMatchRow) => void; filter: RosterMatchStatus | null;
 }) {
   const shown = filter ? rows.filter((r) => r.status === filter) : rows;
   const groups = new Map<string, RosterMatchRow[]>();
@@ -50,10 +50,11 @@ export default function RollcallStatusBoard({ rows, picked, onToggle, onTapMatch
             {list.sort((a, b) => ORDER.indexOf(a.status) - ORDER.indexOf(b.status)).map((r) => {
               const pickable = r.status === 'PROPOSED' && !!onToggle;
               const unlinkable = r.status === 'MATCHED' && !!r.personId && !!onTapMatched;
+              const removable = r.status === 'TO_CREATE' && !!onTapUnknown;
               const on = picked.has(r.roster.id);
               return (
-                <button key={r.roster.id} type="button" disabled={!pickable && !unlinkable} aria-pressed={on} data-testid={`rc-tile-${r.roster.id}`}
-                  onClick={() => (pickable ? onToggle!(r.roster.id) : unlinkable ? onTapMatched!(r) : undefined)}
+                <button key={r.roster.id} type="button" disabled={!pickable && !unlinkable && !removable} aria-pressed={on} data-testid={`rc-tile-${r.roster.id}`}
+                  onClick={() => (pickable ? onToggle!(r.roster.id) : unlinkable ? onTapMatched!(r) : removable ? onTapUnknown!(r) : undefined)}
                   className={`relative flex min-h-[64px] flex-col items-center justify-center rounded-xl px-1 ring-2 ${on ? 'bg-brand-700 text-white ring-brand-800' : STATUS_META[r.status].tile} disabled:cursor-default`}>
                   {on && <Check size={14} className="absolute right-1 top-1" />}
                   <span className="text-[11px] font-bold opacity-80">{r.roster.rank}</span>

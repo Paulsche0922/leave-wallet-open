@@ -32,6 +32,7 @@ export default function ActivatePage({ resume = false, presetCode = null }: { re
   const [step, setStep] = useState<{ info: ActivationInfo; created: boolean } | null>(null);
   const [profile, setProfile] = useState<PersonProfile>(emptyProfile());
   const [indAnswered, setIndAnswered] = useState(false);
+  const [svcAnswered, setSvcAnswered] = useState(false);
   const [reenlist, setReenlist] = useState(emptyReenlist());
   // 邀請碼自助開通：先在點名簿找到本人（undefined = 尚未完成這一步）
   const [rcMatch, setRcMatch] = useState<RollcallSelfMatch | undefined>(undefined);
@@ -63,7 +64,7 @@ export default function ActivatePage({ resume = false, presetCode = null }: { re
   const finish = async () => {
     if (!step) return;
     const errs = [
-      ...(indAnswered ? [] : ['請點選「是不是原住民」']), ...validateProfile(profile),
+      ...(svcAnswered ? [] : ['請點選「義務役」或「志願役」']), ...(indAnswered ? [] : ['請點選「是不是原住民」']), ...validateProfile(profile),
       ...validateReenlist(reenlist, profile.serviceType, profile.commissionDate),
     ];
     if (errs.length) return setErr(errs.join('；'));
@@ -114,11 +115,11 @@ export default function ActivatePage({ resume = false, presetCode = null }: { re
         {rcMatch?.label && (
           <Notice tone="green" title={`已對到點名簿：${rcMatch.label}`}>
             級職、姓名、班組、性別依點名簿帶入（如有錯請洽假參改點名簿）。請補完下面其餘欄位。
-            <button type="button" className="ml-1 underline" onClick={() => { setRcMatch(undefined); setProfile(emptyProfile()); setIndAnswered(false); setReenlist(emptyReenlist()); }}>選錯了，重找</button>
+            <button type="button" className="ml-1 underline" onClick={() => { setRcMatch(undefined); setProfile(emptyProfile()); setIndAnswered(false); setSvcAnswered(false); setReenlist(emptyReenlist()); }}>選錯了，重找</button>
           </Notice>
         )}
         <Card><ProfileForm value={profile} onChange={setProfile} locked={rcMatch?.locked ?? []}
-          indigenousAnswered={indAnswered} onIndigenousAnswered={() => setIndAnswered(true)} reenlist={reenlist} onReenlist={setReenlist} /></Card>
+          indigenousAnswered={indAnswered} onIndigenousAnswered={() => setIndAnswered(true)} serviceAnswered={svcAnswered} onServiceAnswered={() => setSvcAnswered(true)} reenlist={reenlist} onReenlist={setReenlist} /></Card>
         {err && <Notice tone="red">{err}</Notice>}
         <div className="flex gap-2">
           <Button variant="secondary" onClick={cancel} disabled={busy}>取消</Button>

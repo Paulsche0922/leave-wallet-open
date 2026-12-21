@@ -695,7 +695,7 @@ export async function runWebkitIosChecks(outDir = 'test-results/mobile') {
     const incPhone = `0968${String(Date.now()).slice(-6)}`;
     await createDlg.getByLabel('手機號碼（帳號）').fill(incPhone);
     await createDlg.getByLabel('姓名', { exact: true }).fill('未填生效兵');
-    await createDlg.getByLabel('排組／職務').fill('一排');
+    await createDlg.getByRole('radio', { name: '第一排' }).click(); await createDlg.getByRole('radio', { name: /志願役/ }).click();
     await createDlg.getByLabel('預計退伍日').fill('2030-06-30');
     await createDlg.getByRole('button', { name: '建立' }).click();
     await createDlg.getByText(/已建立 未填生效兵/).waitFor();

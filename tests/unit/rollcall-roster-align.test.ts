@@ -27,7 +27,7 @@ describe('點名簿名冊對齊', () => {
     const dup = matchRollcallRoster([person('p1', '張偉'), person('p2', '張偉', '一兵')], [rc('rc1', '張偉')]);
     expect(dup.rows[0]).toMatchObject({ status: 'NEEDS_REVIEW', personId: null, candidates: ['p1', 'p2'] });
     const rank = matchRollcallRoster([person('p1', '張偉', '下士')], [rc('rc1', '張偉', '上兵')]);
-    expect(rank.rows[0]).toMatchObject({ status: 'NEEDS_REVIEW', candidates: ['p1'], note: '同名但階級不同，請人工確認' });
+    expect(rank.rows[0]).toMatchObject({ status: 'NEEDS_REVIEW', candidates: ['p1'], note: '同名但階級不同，請人工確認；對上後點名簿會改成存摺的階級' });
     const twoRoster = matchRollcallRoster([person('p1', '張偉')], [rc('rc1', '張偉'), rc('rc2', '張偉')]);
     expect(twoRoster.rows.every((x) => x.status === 'NEEDS_REVIEW')).toBe(true);
   });

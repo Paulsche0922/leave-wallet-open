@@ -59,7 +59,7 @@ export function matchRollcallRoster(personnel: readonly MatchPerson[], roster: r
     if (exact.length === 1 && free.length === 1 && rosterNameCount.get(norm(r.name)) === 1) {
       return { roster: r, status: 'PROPOSED', personId: exact[0].personId, candidates: [exact[0].personId], note: '' };
     }
-    const why = free.length > 1 || (rosterNameCount.get(norm(r.name)) ?? 0) > 1 ? '同名多人，請人工確認' : '同名但階級不同，請人工確認';
+    const why = free.length > 1 || (rosterNameCount.get(norm(r.name)) ?? 0) > 1 ? '同名多人，請人工確認' : '同名但階級不同，請人工確認；對上後點名簿會改成存摺的階級';
     return { roster: r, status: 'NEEDS_REVIEW', personId: null, candidates: free.map((p) => p.personId), note: why };
   });
 

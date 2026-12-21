@@ -326,7 +326,7 @@ await step('模擬 2028 年：不改程式直接預設當年、新增與查閱 2
   const dialog = cmdPage.getByRole('dialog', { name: '單筆快速代建檔' });
   await dialog.getByLabel('手機號碼（帳號）').fill('0933202801');
   await dialog.getByLabel('姓名', { exact: true }).fill('二八新兵');
-  await dialog.getByLabel('排組／職務').fill('一排');
+  await dialog.getByRole('radio', { name: '第一排' }).click(); await dialog.getByRole('radio', { name: /志願役/ }).click();
   await dialog.getByLabel('預計退伍日').fill('2030-06-30');
   const manual2028FieldCount = await dialog.getByLabel('2028 期初慰假額度（選填）').count();
   await dialog.getByRole('button', { name: '建立' }).click();
@@ -401,7 +401,7 @@ await step('開通流程', async () => {
   page = await activate('0922333444', 'NVTEQ2345678');
   await page.getByText('自助填報基本資料').waitFor();
   await page.getByLabel('姓名').fill('自助報到');
-  await page.getByLabel('排組／職務').fill('二排');
+  await page.getByRole('radio', { name: '第二排' }).click(); await page.getByRole('radio', { name: /志願役/ }).click();
   await page.getByLabel('預計退伍日').fill('2028-03-31');
   await shot(page, '13-self-register-form');
   await page.getByRole('button', { name: '送出開通' }).click();
@@ -1449,7 +1449,7 @@ await step('正式版獨立專案驗證：空白資料庫首次連長啟用、�
   await prodPage.getByRole('heading', { name: '連長首位開通' }).waitFor();
   await prodPage.getByLabel('姓名').fill('陳建國');
   await prodPage.getByLabel('階級').selectOption('上尉');
-  await prodPage.getByLabel('排組／職務').fill('連部');
+  await prodPage.getByRole('radio', { name: '連部組' }).click(); await prodPage.getByRole('radio', { name: /志願役/ }).click();
   await prodPage.getByLabel('預計退伍日').fill('2030-06-30');
   await prodPage.getByRole('button', { name: '送出開通' }).click();
 

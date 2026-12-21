@@ -20,6 +20,7 @@ export default function PersonCreateSheet({ open, onClose, actor, existingPhones
   const [comfort, setComfort] = useState('');
   const [profile, setProfile] = useState<PersonProfile>(emptyProfile());
   const [indAnswered, setIndAnswered] = useState(false);
+  const [svcAnswered, setSvcAnswered] = useState(false);
   const [reenlist, setReenlist] = useState(emptyReenlist());
   const [err, setErr] = useState<string | null>(null);
   const [ok, setOk] = useState<string | null>(null);
@@ -34,7 +35,7 @@ export default function PersonCreateSheet({ open, onClose, actor, existingPhones
     setErr(null); setOk(null);
     const p = phone.replace(/\D/g, '');
     const errs = [
-      ...(indAnswered ? [] : ['請點選「是不是原住民」']), ...validateProfile(profile),
+      ...(svcAnswered ? [] : ['請點選「義務役」或「志願役」']), ...(indAnswered ? [] : ['請點選「是不是原住民」']), ...validateProfile(profile),
       ...validateReenlist(reenlist, profile.serviceType, profile.commissionDate),
     ];
     if (!isValidPhone(p)) errs.unshift('手機須為 09 開頭 10 碼');
@@ -73,7 +74,7 @@ export default function PersonCreateSheet({ open, onClose, actor, existingPhones
           ? `（${resolved.year} 年度慰假依基本資料自動逐年計算）`
           : '';
       setOk(`已建立 ${profile.name}${openingNote}${breakNote}${actor.role === 'commander' ? '（已直接核定）' : '（已送連長核定）'}。請在名冊為其產生開通碼。`);
-      setPhone(''); setRollcallId(''); setOpeningYear(''); setComfort(''); setProfile(emptyProfile()); setIndAnswered(false); setReenlist(emptyReenlist());
+      setPhone(''); setRollcallId(''); setOpeningYear(''); setComfort(''); setProfile(emptyProfile()); setIndAnswered(false); setSvcAnswered(false); setReenlist(emptyReenlist());
     } catch (e) {
       setErr(`建立失敗：${(e as Error).message}`);
     } finally {
@@ -86,7 +87,7 @@ export default function PersonCreateSheet({ open, onClose, actor, existingPhones
       <div className="space-y-3">
         <Notice tone="blue">{actor.role === 'commander' ? '連長代建：直接核定生效。' : '假參／管理者代建：送連長複審匣，核定前依保底規則計算。'}</Notice>
         <Field label="手機號碼（帳號）"><Input inputMode="numeric" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="09xxxxxxxx" /></Field>
-        <ProfileForm value={profile} onChange={setProfile} indigenousAnswered={indAnswered} onIndigenousAnswered={() => setIndAnswered(true)}
+        <ProfileForm value={profile} onChange={setProfile} indigenousAnswered={indAnswered} onIndigenousAnswered={() => setIndAnswered(true)} serviceAnswered={svcAnswered} onServiceAnswered={() => setSvcAnswered(true)}
           reenlist={reenlist} onReenlist={setReenlist} />
         <Field label="點名簿人員ID（選填）" hint="對應點名簿 roster 的文件 ID；姓名變更不影響對應"><Input value={rollcallId} onChange={(e) => setRollcallId(e.target.value.trim())} /></Field>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">

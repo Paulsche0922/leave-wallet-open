@@ -31,6 +31,14 @@ npm run build                 # Functions 編譯 + tsc -b 強型別檢查 + Vite
 node scripts/e2e-mobile.mjs   # 手機視窗（390×844）端對端實測 + Firestore REST 越權攔截驗證
 ```
 
+## 本人改基本資料，點名簿名冊以存摺為主
+
+- 首頁「我的基本資料」：本人可改姓名、級職、班組，並可延後退伍日，免核定立即生效；連長與假參會收到通知。
+- 有設定 `VITE_ROLLCALL_*` 時，姓名、級職、班組、性別、新增與移除會寫進點名簿專案的 `roster/{id}`；沒設定就不寫。
+- 點名簿不在這個 repo。它的 `roster` 欄位是 `name`、`rank`、`category`、`squad`、`female`、`active`、`order`、`updatedAt`、`walletAt`；規則應只收 `walletAt == request.time` 的寫入，並允許存摺新增 `history`。匿名登入下這只能防誤改，不是身分驗證。
+- 跨專案規則測試：把 `ROLLCALL_RULES` 設成點名簿的 `firestore.rules` 路徑後執行 `npm run test:rules`；沒設定會略過。
+- 班組清單在 `src/utils/departmentOrder.ts`，改成自己單位的名稱時，`firestore.rules` 的 `selfUpdateIdentity` 要一起改。
+
 ## 測試帳號（僅本機模擬器）
 
 密碼一律為：`LeaveDemo#2027`

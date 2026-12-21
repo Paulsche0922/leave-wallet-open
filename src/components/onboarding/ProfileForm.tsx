@@ -1,4 +1,4 @@
-import { DEPARTMENT_ORDER } from '../../utils/departmentOrder';
+import DepartmentPicker from './DepartmentPicker';
 import {
   INDIGENOUS_TRIBES, PROFILE_TRIBE_OPTIONS, RITUAL_PENDING_TRIBES, normalizeTribeName, ritualPendingText,
 } from '../../constants/indigenousTribes';
@@ -25,7 +25,7 @@ export function validateProfile(p: PersonProfile): string[] {
   const e: string[] = [];
   if (!p.name.trim() || p.name.length > 20) e.push('姓名須 1～20 字');
   if (!rankTierOf(p.rank)) e.push('階級無法辨識');
-  if (!p.department.trim() || p.department.length > 20) e.push('排組須 1～20 字');
+  if (!p.department.trim() || p.department.length > 20) e.push(p.department.trim() ? '排組須 1～20 字' : '請點選你的班組');
   if (p.isIndigenous) {
     if (!p.indigenousTribe?.trim()) {
       e.push('原住民須選擇「原住民族別」');
@@ -49,12 +49,12 @@ export function validateProfile(p: PersonProfile): string[] {
 
 /**
  * locked：依點名簿帶入、不可自改的欄位（姓名／階級／排組／性別）
- * indigenousAnswered：首次填寫時傳入，沒點過「是／不是」就保持未選（編輯既有資料不必傳）
+ * indigenousAnswered／serviceAnswered：首次填寫時傳入，沒點過就保持未選，不替人預選（編輯既有資料不必傳）
  * reenlist：首次填寫時傳入，志願役要回答有沒有退伍後再入營
  */
-export default function ProfileForm({ value: p, onChange, locked = [], indigenousAnswered = true, onIndigenousAnswered, reenlist, onReenlist }: {
+export default function ProfileForm({ value: p, onChange, locked = [], indigenousAnswered = true, onIndigenousAnswered, serviceAnswered = true, onServiceAnswered, reenlist, onReenlist }: {
   value: PersonProfile; onChange: (p: PersonProfile) => void; locked?: readonly LockableProfileKey[];
-  indigenousAnswered?: boolean; onIndigenousAnswered?: () => void; reenlist?: ReenlistAnswer; onReenlist?: (v: ReenlistAnswer) => void;
+  indigenousAnswered?: boolean; onIndigenousAnswered?: () => void; serviceAnswered?: boolean; onServiceAnswered?: () => void; reenlist?: ReenlistAnswer; onReenlist?: (v: ReenlistAnswer) => void;
 }) {
   const volunteer = p.serviceType === 'VOLUNTEER';
   const lk = (k: LockableProfileKey) => locked.includes(k);
@@ -67,12 +67,13 @@ export default function ProfileForm({ value: p, onChange, locked = [], indigenou
           {RANKS.map((r) => <option key={r}>{r}</option>)}
         </Select>
       </Field>
-      <Field label="排組／職務"><Input value={p.department} maxLength={20} disabled={lk('department')} onChange={(e) => set('department', e.target.value)} placeholder="例：第一班（可點選或自填）" list="lw-dept-options" /><datalist id="lw-dept-options">{DEPARTMENT_ORDER.map((d) => <option key={d} value={d} />)}</datalist></Field>
-      <Field label="役別">
-        <Select value={p.serviceType} onChange={(e) => set('serviceType', e.target.value as PersonProfile['serviceType'])}>
-          <option value="VOLUNTEER">志願役</option><option value="CONSCRIPT">義務役</option>
-        </Select>
-      </Field>
+      <DepartmentPicker value={p.department} locked={lk('department')} onChange={(v) => set('department', v)} />
+      <div className={`space-y-2 rounded-2xl p-3 ring-2 sm:col-span-2 ${serviceAnswered ? 'bg-stone-50 ring-stone-200' : 'bg-red-50 ring-red-400'}`} data-testid="service-choice">
+        <div className="text-base font-black text-stone-900">你是義務役還是志願役？（必選）</div>
+        <ChoiceTiles big label="役別" value={serviceAnswered ? p.serviceType : null}
+          options={[{ value: 'CONSCRIPT', icon: '🪖', title: '義務役', desc: '當兵、時間到就退' }, { value: 'VOLUNTEER', icon: '🎖️', title: '志願役', desc: '有簽約、領志願役薪水' }]}
+          onPick={(v) => { onServiceAnswered?.(); set('serviceType', v); }} />
+      </div>
       <Field label="性別">
         <Select value={p.gender} disabled={lk('gender')} onChange={(e) => set('gender', e.target.value as PersonProfile['gender'])}>
           <option value="MALE">男</option><option value="FEMALE">女</option>
@@ -151,7 +152,7 @@ export default function ProfileForm({ value: p, onChange, locked = [], indigenou
         <div className="mb-1 text-sm font-bold text-stone-700">預計退伍日（必填）</div>
         <RocDateInput label="預計退伍日" value={p.expectedDischargeDate} onChange={(v) => set('expectedDischargeDate', v)} yearsBack={1} yearsAhead={35} invalid />
       </div>
-      <div className="space-y-3 sm:col-span-2" data-testid="commission-date">
+      {serviceAnswered && <div className="space-y-3 sm:col-span-2" data-testid="commission-date">
         {volunteer && reenlist && onReenlist && (
           <ReenlistFields value={reenlist} onChange={onReenlist} commissionDate={p.commissionDate}
             onCommissionDate={(v) => set('commissionDate', v || null)} commissionLabel="初任官／入伍生效日" />
@@ -171,7 +172,7 @@ export default function ProfileForm({ value: p, onChange, locked = [], indigenou
             ) : <p className="text-xs text-stone-500">照人事資料填寫。</p>}
           </div>
         )}
-      </div>
+      </div>}
       <Field label="外散宿資格申報">
         <Select value={p.nightOutTier} onChange={(e) => set('nightOutTier', e.target.value as PersonProfile['nightOutTier'])}>
           <option value="PASS_ONLY">僅外散</option><option value="STAY_ELIGIBLE">具外宿資格（待假參審核）</option>

@@ -433,7 +433,7 @@ service cloud.firestore {
       allow get: if isStaff() || ownsPerson(pid);
       allow list: if isStaff();
       allow create: if proxyCreatePerson(pid) || selfOnboardPerson(pid);
-      allow update: if staffUpdatePerson(pid) || bindPerson(pid) || dutyLinkRollcall(pid) || rebindPerson(pid) || selfExtendDischarge(pid);
+      allow update: if staffUpdatePerson(pid) || bindPerson(pid) || dutyLinkRollcall(pid) || rebindPerson(pid) || selfExtendDischarge(pid) || selfUpdateIdentity(pid);
       allow delete: if false;
     }
 
@@ -487,6 +487,32 @@ service cloud.firestore {
             && onlyDischarge(d.approvedProfile, o.approvedProfile));
     }
     function onlyDischarge(n, o) { return n.diff(o).affectedKeys().hasOnly(['expectedDischargeDate']); }
+
+    // 本人修改姓名、級職、班組：免核定、立即生效；官士兵別必須與級職一致，公開名冊須同批更新，其他欄位一律不能動
+    function selfUpdateIdentity(pid) {
+      let d = request.resource.data;
+      let o = resource.data;
+      let n = d.submittedProfile;
+      let pub = getAfter(/databases/$(database)/documents/lw_public_roster/$(pid)).data;
+      return ownsPerson(pid) && o.employmentStatus == 'ACTIVE' && stamped(d)
+        && changed().hasOnly(['submittedProfile', 'approvedProfile', 'updatedAt', 'updatedBy'])
+        && isStr(n.name, 1, 20) && n.name.trim() == n.name && !n.name.matches('.*09[0-9]{8}.*')
+        && validSelfRank(n.rank, n.rankTier)
+        && n.department in ['連部組', '支援組', '後勤班', '通信班', '第一排', '第一班', '第二班', '第三班', '第四班',
+                            '第二排', '第五班', '第六班', '第七班', '第八班', '勤務組']
+        && onlyIdentity(n, o.submittedProfile)
+        && (o.approvedProfile == null ? d.approvedProfile == null
+          : onlyIdentity(d.approvedProfile, o.approvedProfile) && d.approvedProfile.name == n.name && d.approvedProfile.rank == n.rank
+            && d.approvedProfile.rankTier == n.rankTier && d.approvedProfile.department == n.department)
+        && pub.personDisplayName == n.rank + ' ' + n.name && pub.department == n.department
+        && pub.rankTier == n.rankTier && pub.isApproved == (o.approvedProfile != null) && pub.employmentStatus == 'ACTIVE';
+    }
+    function onlyIdentity(n, o) { return n.diff(o).affectedKeys().hasOnly(['name', 'rank', 'rankTier', 'department']); }
+    function validSelfRank(rank, tier) {
+      return (tier == 'OFFICER' && rank in ['上校', '中校', '少校', '上尉', '中尉', '少尉'])
+        || (tier == 'NCO' && rank in ['一等士官長', '二等士官長', '三等士官長', '士官長', '上士', '中士', '下士'])
+        || (tier == 'ENLISTED' && rank in ['上兵', '一兵', '二兵']);
+    }
 
     function bindPerson(pid) {
       return authed() && resource.data.accountUid == null && resource.data.employmentStatus == 'ACTIVE'

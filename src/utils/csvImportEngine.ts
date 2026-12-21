@@ -1,3 +1,4 @@
+import { correctDepartment } from './departmentOrder';
 import Papa from 'papaparse';
 import type { CarryIn, NightOutTier, PersonProfile, ResidenceZone } from '../types/models';
 import { normalizeTribeName } from '../constants/indigenousTribes';
@@ -124,7 +125,7 @@ function parsePersonnelRow(
   const rank = get('rank').trim();
   const rankTier = rankTierOf(rank);
   if (!rankTier) errors.push(`無法辨識階級「${rank}」`);
-  const department = get('department').trim();
+  const department = correctDepartment(get('department'));
   if (department.length < 1 || department.length > 20) errors.push('排組須 1～20 字');
   const g = get('gender').trim();
   const gender = ['男', 'M', 'MALE'].includes(g) ? 'MALE' : ['女', 'F', 'FEMALE'].includes(g) ? 'FEMALE' : null;

@@ -28,6 +28,8 @@ import { useHomeBadges } from './hooks/useHomeBadges';
 import CarryoverAutoRunner from './components/hr/CarryoverAutoRunner';
 import RitualYearReminder from './components/hub/RitualYearReminder';
 import OverdueAutoDeductRunner from './components/hr/OverdueAutoDeductRunner';
+import RollcallMasterRunner, { isRollcallStaff } from './components/rollcall/RollcallMasterRunner';
+import MyProfileCard from './components/hub/MyProfileCard';
 import RollcallSyncBackfillRunner from './components/rollcall/RollcallSyncBackfillRunner';
 import ReportDeadlineAlert from './components/leave/ReportDeadlineAlert';
 import EarlyReleaseBanner from './components/hub/EarlyReleaseBanner';
@@ -128,12 +130,14 @@ function SignedIn({ session, route, param }: { session: ReturnType<typeof useSes
         {(session.account!.role === 'commander' || (session.account!.role === 'manager' && session.config.commanderDelegating)) && (
           <>{session.account!.role === 'commander' && <CarryoverAutoRunner uid={session.account!.uid} rules={session.rules} />}<OverdueAutoDeductRunner uid={session.account!.uid} role={session.account!.role} delegating={session.config.commanderDelegating} rules={session.rules} /><RollcallSyncBackfillRunner /></>
         )}
+        {can(roles, 'VIEW_DUTY_BOARD') && <RollcallMasterRunner staff={isRollcallStaff(session.account!.role)} />}
         {!current && <EarlyReleaseBanner canApprove={session.account!.role === 'commander' || (session.account!.role === 'manager' && session.config.commanderDelegating)} />}
         {!current && session.person && <DischargeHomeBanner person={session.person} uid={session.account!.uid} rules={session.rules} />}
         {!current && session.account!.role === 'hr' && <RitualYearReminder uid={session.account!.uid} />}
         {!current && <ReportDeadlineAlert entries={notes.pendingReports} />}
         {!current && <HonorBoardCard />}
         {!current && <HomeLauncher items={items} badges={notes.badges} newsCount={notes.feed.length} uid={session.account!.uid} activityNotices={notes.activityNotices} activityUnreadCount={notes.activityUnreadCount} onMarkActivityRead={notes.markActivityRead} />}
+        {!current && session.person && <MyProfileCard person={session.person} uid={session.account!.uid} />}
         {current?.route === 'wallet' && <UpdatesFeed feed={notes.feed} markSeen={notes.markSeen} />}
         {current?.route === 'wallet' && <WalletPage {...ctx} />}
         {current?.route === 'nightout' && <TodayNightOutPage {...ctx} />}

@@ -15,6 +15,25 @@ const ALIAS: Record<string, string> = {
   一排: '第一排', 第一排: '第一排', '1排': '第一排', 二排: '第二排', 第二排: '第二排', '2排': '第二排',
 };
 
+const DIGITS: Record<string, string> = { 1: '一', 2: '二', 3: '三', 4: '四', 5: '五', 6: '六', 7: '七', 8: '八', 9: '九' };
+
+/**
+ * 打錯字、簡寫自動改回正式組別：「弟四班」「笫4班」「四班」→ 固定名單中的四班。
+ * 只在「剛好只有一個」相近組別時才改；分不出來或名單外的組別照原樣保留。
+ */
+export function correctDepartment(raw: string): string {
+  const trimmed = (raw ?? '').trim();
+  const s = trimmed.normalize('NFKC').replace(/\s+/g, '').replace(/[1-9]/g, (d) => DIGITS[d]);
+  const list = DEPARTMENT_ORDER as readonly string[];
+  if (ALIAS[s]) return ALIAS[s];
+  if (list.includes(s)) return s;
+  if (s.length < 2) return trimmed;
+  const only = (hits: string[]) => (hits.length === 1 ? hits[0] : null);
+  return only(list.filter((d) => d.endsWith(s) || s.endsWith(d)))
+    ?? (s.length >= 3 ? only(list.filter((d) => d.length === s.length && [...d].filter((c, i) => c !== s[i]).length === 1)) : null)
+    ?? trimmed;
+}
+
 export function departmentRank(dept: string): number {
   const d = (dept ?? '').trim();
   const name = ALIAS[d] ?? d;

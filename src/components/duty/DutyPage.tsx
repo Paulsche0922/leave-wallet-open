@@ -1,4 +1,4 @@
-import DutyRollcallLinkCard from '../rollcall/DutyRollcallLinkCard'; import { compareDepartment } from '../../utils/departmentOrder';
+import DutyRollcallLinkCard from '../rollcall/DutyRollcallLinkCard'; import { isRollcallStaff } from '../rollcall/RollcallMasterRunner'; import { compareDepartment } from '../../utils/departmentOrder';
 import { useMemo, useState } from 'react';
 import { AlertTriangle, Clock, Eye, Palmtree } from 'lucide-react';
 import type { PageProps } from '../../App';
@@ -340,7 +340,7 @@ export default function DutyPage({ session, param }: PageProps) {
         role={session.account!.role} myPersonId={session.person?.personId ?? ''} banLabel={resolveBanProposerLabel(session.account!.role, d)}
       />}
       {tab === 'nightout' && isStaff && <UnitNightOutEligibilityCard today={today} duty={session.duty} />}
-      {tab === 'rollcall' && showRollcall && <DutyRollcallLinkCard actorUid={uid} canConfirm={d !== null || ['commander', 'manager', 'hr'].includes(session.account!.role)} />}
+      {tab === 'rollcall' && showRollcall && <DutyRollcallLinkCard actorUid={uid} staff={isRollcallStaff(session.account!.role)} canConfirm={d !== null || ['commander', 'manager', 'hr'].includes(session.account!.role)} />}
       {tab === 'week' && <DutyWeeklyOverviewCard initialWeekMon={weekMon} activeRoster={activeRoster} mergedSlots={mergedSlots} />}
       <DutyTabBar items={tabs} value={tab} onChange={pick} />
     </div>

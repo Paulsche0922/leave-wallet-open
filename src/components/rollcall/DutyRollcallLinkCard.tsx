@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
-import { CheckCheck, CornerUpLeft, Link2, RefreshCw, Unlink } from 'lucide-react';
+import { CheckCheck, CornerUpLeft, Link2, RefreshCw, Unlink, UserMinus, UserPlus } from 'lucide-react';
 import { db } from '../../config/firebase';
 import { usePublicRoster } from '../../hooks/useCalendarAndCalculator';
+import { usePersonnelList } from '../../hooks/useLedger';
 import { loadRollcallRoster } from '../../services/rollcallRosterSource';
 import { dutyConfirmRollcallLinks, useRollcallLinks } from '../../services/rollcallLinkService';
+import { addToRollcall, removeFromRollcall } from '../../services/rollcallRosterWriter';
 import type { Personnel } from '../../types/models';
 import type { RollcallRosterEntry } from '../../utils/rollcallMapping';
 import { matchRollcallRoster, type RosterMatchRow, type RosterMatchStatus } from '../../utils/rollcallRosterMatcher';
@@ -15,16 +17,20 @@ import RollcallStatusBoard, { RollcallLegend } from './RollcallStatusBoard';
  * - 有「建議對上」時直接顯示一鍵全部對上與每人「對上」大按鈕；
  * - 「同名／階級不同」直接下拉選定對上；
  * - 點「已對上」格子可解除對應。
+ * - 點名簿名冊只能從這裡新增、移除：存摺有而點名簿沒有的人按「加進點名簿」（要帶性別，限讀得到人員主檔的 staff）；
+ *   沒有存摺又已離開本連的人，點白色格子移除。
  */
-export default function DutyRollcallLinkCard({ actorUid, canConfirm }: { actorUid: string; canConfirm: boolean }) {
+export default function DutyRollcallLinkCard({ actorUid, canConfirm, staff }: { actorUid: string; canConfirm: boolean; staff: boolean }) {
   const roster = usePublicRoster(true);
   const links = useRollcallLinks(true);
+  const master = usePersonnelList(staff);
   const [rc, setRc] = useState<RollcallRosterEntry[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [filter, setFilter] = useState<RosterMatchStatus | null>(null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [manualPick, setManualPick] = useState<Record<string, string>>({});
   const [unlinkTarget, setUnlinkTarget] = useState<RosterMatchRow | null>(null);
+  const [removeTarget, setRemoveTarget] = useState<RosterMatchRow | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ tone: 'green' | 'red' | 'amber'; text: string } | null>(null);
   const load = () => { setErr(null); setRc(null); loadRollcallRoster().then(setRc, (e: Error) => setErr(e.message)); };
@@ -51,6 +57,28 @@ export default function DutyRollcallLinkCard({ actorUid, canConfirm }: { actorUi
     } else {
       setMsg({ tone: 'green', text: `已${verb} ${res.ok.length} 人：${res.ok.join('、')}。` });
     }
+  };
+
+  // 主檔已有點名簿 ID、只是鏡像還沒同步的人不能列進來，否則會在點名簿多出一個人
+  const linkedInMaster = new Set(master.data.filter((p) => p.rollcallPersonId).map((p) => p.personId));
+  const missing = (result?.walletOnly ?? []).filter((id) => !links.map.get(id) && !linkedInMaster.has(id)).flatMap((id) => roster.data.filter((r) => r.personId === id));
+  const add = async (personId: string) => {
+    const p = master.data.find((x) => x.personId === personId)?.approvedProfile;
+    if (!p || linkedInMaster.has(personId)) return;
+    setBusy(true); setMsg(null);
+    try {
+      const rollcallPersonId = await addToRollcall(personId, p);
+      await runLink([{ personId, rollcallPersonId, label: `${p.rank} ${p.name}` }], '加進點名簿並對上');
+      load();
+    } catch (e) { setMsg({ tone: 'red', text: `沒有加進點名簿：${(e as Error).message}` }); } finally { setBusy(false); }
+  };
+  const remove = async (t: RosterMatchRow) => {
+    setRemoveTarget(null); setBusy(true); setMsg(null);
+    try {
+      await removeFromRollcall(t.roster.id);
+      setMsg({ tone: 'green', text: `已從點名簿移除 ${t.roster.rank} ${t.roster.name}。` });
+      load();
+    } catch (e) { setMsg({ tone: 'red', text: `沒有移除：${(e as Error).message}` }); } finally { setBusy(false); }
   };
 
   return (
@@ -119,14 +147,41 @@ export default function DutyRollcallLinkCard({ actorUid, canConfirm }: { actorUi
             </div>
           )}
 
+          {canConfirm && missing.length > 0 && (
+            <div className="space-y-2 rounded-2xl bg-sky-50 p-3 ring-2 ring-sky-300" data-testid="duty-rollcall-missing-box">
+              <div className="text-sm font-black text-sky-950">存摺有、點名簿沒有（{missing.length} 人）</div>
+              <ul className="space-y-1.5">
+                {missing.map((r) => (
+                  <li key={r.personId} className="flex items-center justify-between gap-2 rounded-xl bg-white px-3 py-2 text-sm ring-1 ring-sky-200">
+                    <span className="min-w-0"><b className="text-stone-900">{r.personDisplayName}</b><span className="block text-xs text-stone-600">{r.department}</span></span>
+                    {!r.isApproved ? <span className="text-xs font-bold text-stone-600">等連長核定後再加</span>
+                      : staff ? <Button disabled={busy || master.loading} data-testid={`duty-rollcall-add-${r.personId}`} onClick={() => add(r.personId)}><UserPlus size={16} />加進點名簿</Button>
+                        : <span className="text-xs font-bold text-stone-600">請假參或連長加入</span>}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
           {msg && <Notice tone={msg.tone}>{msg.text}</Notice>}
           <RollcallStatusBoard rows={result.rows} picked={picked} onToggle={canConfirm ? toggle : undefined}
-            onTapMatched={canConfirm ? setUnlinkTarget : undefined} filter={filter} />
+            onTapMatched={canConfirm ? setUnlinkTarget : undefined} onTapUnknown={canConfirm ? setRemoveTarget : undefined} filter={filter} />
           <p className="text-[11px] text-stone-500">
             值星官、值星班長、假參、連長皆可直接對上、改配對或解除對應（免審核）；點 🟢 已對上格子可解除對應。剛對上的人，已核定的休假會在連長打開休假存摺時自動補帶到點名簿（連長也可在「連長設定 → 點名簿對應」按補推）。
           </p>
         </div>
       )}
+      <Sheet open={removeTarget !== null} title="從點名簿移除" onClose={() => setRemoveTarget(null)}>
+        {removeTarget && (
+          <div className="space-y-3">
+            <p className="text-sm font-bold text-stone-800">「{removeTarget.roster.rank} {removeTarget.roster.name}」還沒有休假存摺。只有已經離開本連的人才移除；移除後點名簿現員會少 1 人，以前的點名紀錄會保留。</p>
+            <div className="grid grid-cols-2 gap-2">
+              <Button variant="secondary" onClick={() => setRemoveTarget(null)}>取消</Button>
+              <Button variant="danger" disabled={busy} data-testid="duty-rollcall-remove" onClick={() => remove(removeTarget)}><UserMinus size={16} />移除</Button>
+            </div>
+          </div>
+        )}
+      </Sheet>
       <Sheet open={unlinkTarget !== null} title="解除點名簿對應" onClose={() => setUnlinkTarget(null)}>
         {unlinkTarget && (
           <div className="space-y-3">
