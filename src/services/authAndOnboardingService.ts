@@ -11,7 +11,7 @@ import { personnelDoc, publicRosterDoc } from './docBuilders';
 /**
  * 開通與登入（取代公開預設碼／手機末四碼）：
  * - 帳號＝手機號碼（轉為 {phone}@leave-wallet.invalid），密碼由本人開通時自設（≥ 8 碼）。
- * - 開通碼：限時（預設 72 小時、最長 7 天）、一次性；由 Firestore Rules 驗證後才建立身分。
+ * - 開通碼：限時（預設 72 小時、最長 7 天）、一次性；「全連共用邀請碼」例外，期限內不限人數；由 Firestore Rules 驗證後才建立身分。
  * - 連長首位開通碼只能由管理腳本（Admin SDK）產生，前端無法自行產生。
  */
 export const normalizeCode = (s: string) => s.toUpperCase().replace(/[\s-]/g, '');
@@ -52,7 +52,7 @@ export function friendlyAuthError(e: unknown, stage: 'login' | 'verify' | 'submi
   if (stage === 'login' && /wrong-password|invalid-credential|user-not-found|invalid-login/.test(code)) return '手機或密碼不對。還沒開通過請按「首次開通」；忘記密碼請按「忘記密碼」。';
   if (code === 'permission-denied') {
     return stage === 'submit'
-      ? `送不出去：這組開通碼可能剛被別人用掉、已過期或被撤銷。每組碼只能一個人用，請向假參或連長要一組「你自己的」新碼${tail}`
+      ? `送不出去：這組開通碼可能已過期、被註銷，或（個人碼）剛被別人用掉。請向連長或假參要一組新碼${tail}`
       : `開通碼驗證被拒，請確認碼沒打錯，或向假參要新碼${tail}`;
   }
   return `${(e as Error).message || '未知錯誤'}${tail}`;
@@ -105,8 +105,8 @@ export async function startActivation(auth: Auth, db: Firestore, phone: string, 
   if (!snap.exists()) return fail('查不到這組開通碼：請確認 12 碼英數沒打錯（不會有 0、O、1、I），或向假參要新碼');
   const a = snap.data();
   if (a.usedBy) return fail('這組碼已經有人用過了（每組只能一個人開通），請向連長或假參要一組新的');
-  if (a.revoked) return fail('開通碼已被撤銷');
-  if ((a.expiresAt as Timestamp).toMillis() <= Date.now()) return fail('開通碼已過期，請向假參重新申請');
+  if (a.revoked) return fail('這組碼已被註銷，請向連長或假參要新的');
+  if ((a.expiresAt as Timestamp).toMillis() <= Date.now()) return fail('這組碼時間已到、自動失效了，請向連長或假參要新的');
   if (a.phone && a.phone !== phone) return fail('此開通碼不是發給這支手機的');
   return { ok: true, createdNewUser, info: { code, type: a.type, personId: a.personId, phone: a.phone, grantRole: a.grantRole } };
 }
@@ -148,7 +148,8 @@ export async function commitWithProfile(db: Firestore, uid: string, info: Pick<A
     personId: personRef.id, profile, isApproved: isBootstrap, actorUid: uid,
   }));
   b.set(doc(db, C.accounts, uid), { personId: personRef.id, role: info.grantRole, phone, activationCode: info.code, disabled: false, createdAt: serverTimestamp() });
-  b.update(doc(db, C.activations, info.code), { usedBy: uid, usedAt: serverTimestamp() });
+  // 全連共用碼不標記已用，下一個人才能繼續用同一組
+  if (info.type !== 'SHARED_REGISTER') b.update(doc(db, C.activations, info.code), { usedBy: uid, usedAt: serverTimestamp() });
   if (isBootstrap) {
     b.set(doc(db, C.system, 'bootstrap'), {
       commanderUid: uid,

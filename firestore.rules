@@ -319,7 +319,7 @@ service cloud.firestore {
         && d.expiresAt is timestamp && d.expiresAt > request.time
         && d.expiresAt <= request.time + duration.value(168, 'h')
         && ((d.type == 'PERSON_BOUND' && canProxy() && isStr(d.personId, 1, 64) && isPhone(d.phone))
-            || (d.type == 'SELF_REGISTER' && isCommander() && d.personId == null && d.phone == null));
+            || (d.type in ['SELF_REGISTER', 'SHARED_REGISTER'] && isCommander() && d.personId == null && d.phone == null));
     }
 
     function revokeActivation(code) {
@@ -327,9 +327,9 @@ service cloud.firestore {
         && request.resource.data.revokedBy == uid() && changed().hasOnly(['revoked', 'revokedBy']);
     }
 
-    // 開通者在同一個 batch 中建立自己的帳號時，才能把開通碼標記為已用
+    // 開通者在同一個 batch 中建立自己的帳號時，才能把開通碼標記為已用（全連共用碼永遠不標記，時間到自動失效）
     function bindActivation(code) {
-      return authed() && resource.data.usedBy == null && resource.data.revoked == false
+      return authed() && resource.data.type != 'SHARED_REGISTER' && resource.data.usedBy == null && resource.data.revoked == false
         && resource.data.expiresAt > request.time
         && changed().hasOnly(['usedBy', 'usedAt'])
         && request.resource.data.usedBy == uid() && request.resource.data.usedAt == request.time
@@ -357,11 +357,11 @@ service cloud.firestore {
       return d.size() == 6 && isStr(d.personId, 1, 64) && isStr(d.activationCode, 10, 16)
         && isPhone(d.phone) && myEmailIs(d.phone) && d.disabled == false && d.createdAt == request.time
         && act.usedBy == null && act.revoked == false && act.expiresAt > request.time
-        && getAfter(actPath(d.activationCode)).data.usedBy == u
+        && (act.type == 'SHARED_REGISTER' || getAfter(actPath(d.activationCode)).data.usedBy == u)
         && d.role == act.grantRole && (act.phone == null || act.phone == d.phone)
         && person.accountUid == u && person.phone == d.phone && person.employmentStatus == 'ACTIVE'
         && ((act.type == 'PERSON_BOUND' && d.personId == act.personId)
-            || (act.type in ['SELF_REGISTER', 'BOOTSTRAP_COMMANDER'] && !exists(personPath(d.personId))));
+            || (act.type in ['SELF_REGISTER', 'SHARED_REGISTER', 'BOOTSTRAP_COMMANDER'] && !exists(personPath(d.personId))));
     }
 
     // ---------- 密碼重設碼：假參（只能給一般使用者）／連長（任何人）發給本人；本人憑碼建立新登入並承接原帳號、角色不變 ----------
@@ -451,16 +451,16 @@ service cloud.firestore {
       let a = getAfter(acctPath(uid())).data;
       let act = get(actPath(a.activationCode)).data;
       return authed()
-        && ((act.type == 'SELF_REGISTER' && d.createdByMode == 'INVITE_SELF' && d.approvalStatus == 'PENDING' && d.approvedProfile == null)
+        && ((act.type in ['SELF_REGISTER', 'SHARED_REGISTER'] && d.createdByMode == 'INVITE_SELF' && d.approvalStatus == 'PENDING' && d.approvedProfile == null)
             || (act.type == 'BOOTSTRAP_COMMANDER' && d.createdByMode == 'COMMANDER_BOOTSTRAP' && d.approvalStatus == 'APPROVED'
                 && !exists(/databases/$(database)/documents/lw_system/bootstrap)
                 && getAfter(/databases/$(database)/documents/lw_system/bootstrap).data.commanderUid == uid()))
         && validPersonnel(d, pid) && d.accountUid == uid() && myEmailIs(d.phone)
         && d.createdBy == uid() && d.createdAt == request.time && stamped(d)
         && d.employmentStatus == 'ACTIVE' && d.mustRefillBalancesOnReturn == false
-        && (d.rollcallPersonId == null || act.type == 'SELF_REGISTER')
+        && (d.rollcallPersonId == null || act.type in ['SELF_REGISTER', 'SHARED_REGISTER'])
         && a.personId == pid && act.usedBy == null && act.revoked == false && act.expiresAt > request.time
-        && getAfter(actPath(a.activationCode)).data.usedBy == uid();
+        && (act.type == 'SHARED_REGISTER' || getAfter(actPath(a.activationCode)).data.usedBy == uid());
     }
 
     // 值星官／值星班長、假參、連長：直接對應／變更／解除點名簿人員 ID（免審核，須同批更新對應鏡像，不能動其他欄位）

@@ -69,7 +69,8 @@ export interface Account {
   disabled: boolean;
 }
 
-export type ActivationType = 'BOOTSTRAP_COMMANDER' | 'PERSON_BOUND' | 'SELF_REGISTER';
+/** SHARED_REGISTER＝全連共用邀請碼：期限內不限人數，不標記 usedBy，時間到自動失效 */
+export type ActivationType = 'BOOTSTRAP_COMMANDER' | 'PERSON_BOUND' | 'SELF_REGISTER' | 'SHARED_REGISTER';
 
 export interface Activation {
   code: string;

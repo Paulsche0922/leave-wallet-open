@@ -145,7 +145,7 @@ export default function ActivatePage({ resume = false, presetCode = null }: { re
           <Field label="手機號碼（即帳號）">
             <Input inputMode="numeric" value={phone} disabled={resume} onChange={(e) => setPhone(e.target.value)} placeholder="09xxxxxxxx" />
           </Field>
-          <Field label="開通碼" hint="12 碼英數，由假參或連長發給；限時、一次性">
+          <Field label="開通碼" hint="12 碼英數，由假參或連長發給；時間到會失效">
             <Input autoCapitalize="characters" autoComplete="one-time-code" value={code} onChange={(e) => setCode(e.target.value)} />
           </Field>
           {!resume && (

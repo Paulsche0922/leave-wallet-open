@@ -38,7 +38,7 @@ export function generateActivationCode(len = CODE_LENGTH): string {
   return Array.from(bytes, (b) => CODE_ALPHABET[b % CODE_ALPHABET.length]).join('');
 }
 
-export function activationDoc(opts: { type: 'PERSON_BOUND' | 'SELF_REGISTER'; personId: string | null; phone: string | null; actorUid: string; ttlHours?: number; nowMs?: number }) {
+export function activationDoc(opts: { type: 'PERSON_BOUND' | 'SELF_REGISTER' | 'SHARED_REGISTER'; personId: string | null; phone: string | null; actorUid: string; ttlHours?: number; nowMs?: number }) {
   const ttl = Math.min(Math.max(1, opts.ttlHours ?? ACTIVATION_TTL_HOURS_DEFAULT), ACTIVATION_TTL_HOURS_MAX);
   return {
     type: opts.type,

@@ -56,6 +56,15 @@ export async function createInviteCodes(db: Firestore, actorUid: string, count: 
   return codes;
 }
 
+/** 全連共用邀請碼：同一組碼期限內不限人數使用，時間到（最長 7 天）或按註銷即失效；開通後仍須連長核定 */
+export async function createSharedInviteCode(db: Firestore, actorUid: string, ttlHours: number): Promise<string> {
+  const code = generateActivationCode();
+  const b = writeBatch(db);
+  b.set(doc(db, C.activations, code), activationDoc({ type: 'SHARED_REGISTER', personId: null, phone: null, actorUid, ttlHours }));
+  await b.commit();
+  return code;
+}
+
 export async function revokeActivation(db: Firestore, actorUid: string, code: string) {
   const b = writeBatch(db);
   b.update(doc(db, C.activations, code), { revoked: true, revokedBy: actorUid });

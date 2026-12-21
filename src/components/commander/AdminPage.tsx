@@ -10,12 +10,13 @@ import { ASSIGNABLE_ROLES, ROLE_LABELS } from '../../constants/leaveTypes';
 import { activeDutyRole } from '../../utils/rbacGuard';
 import { formatTaipeiDateTime } from '../../utils/taipeiTime';
 import { inviteLink } from '../../utils/inviteLink';
+import SharedInviteCard from './SharedInviteCard';
 import ResetCodeButton from '../hr/ResetCodeButton';
 import { Button, Card, Empty, Field, Input, Notice, Select, Sheet } from '../ui';
 import PersonTileGrid from '../people/PersonTileGrid';
 
 
-/** 連長設定：角色權限、值星輪替（與帳號分離）、連隊邀請碼（限時一次性） */
+/** 連長設定：角色權限、值星輪替（與帳號分離）、連隊邀請碼（共用碼／單人碼） */
 export default function AdminPage({ session }: PageProps) {
   const me = session.account!;
   const accounts = useAccounts(true);
@@ -105,8 +106,10 @@ export default function AdminPage({ session }: PageProps) {
         <p className="mt-2 text-xs text-stone-500">連長不可變更自己的角色。管理者、副管理者、假參僅能檢視本頁以外的功能。</p>
       </Card>
 
-      <Card title={<span className="flex items-center gap-1.5"><KeyRound size={18} />連隊邀請碼（自助填報）</span>}>
-        <Notice tone="blue">每組限時、只能開通一人；不再使用公開的固定邀請碼。已代建檔的人員請改在「全連名冊」產生專屬開通碼。</Notice>
+      <SharedInviteCard actorUid={me.uid} acts={acts.data} accounts={accounts.data} nameOf={usedName} />
+
+      <Card title={<span className="flex items-center gap-1.5"><KeyRound size={18} />單人邀請碼（一組限一人）</span>}>
+        <Notice tone="blue">只想給特定某個人時才用這裡；給全連用上面的「全連共用邀請碼」就好。已代建檔的人員請改在「全連名冊」產生專屬開通碼。</Notice>
         <div className="mt-3 flex items-end gap-2">
           <Field label="組數"><Input inputMode="numeric" value={inviteN} onChange={(e) => setInviteN(e.target.value)} /></Field>
           <Field label="有效時間">
