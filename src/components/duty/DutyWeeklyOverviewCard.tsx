@@ -115,7 +115,7 @@ export function DutyWeeklyOverviewCard({ initialWeekMon, activeRoster, mergedSlo
 
         <div className="flex flex-wrap items-center justify-between gap-1 text-xs text-stone-600">
           <span>符合條件：<b>{rows.length}</b> / {activeRoster.length} 員</span>
-          <span className="font-bold">🏖️休假　🌅08:00起假　🛡️留守　🪖在營</span>
+          <span className="font-bold">🏖️休假　🌅08:00起假　💼洽公　⏱外出　🛡️留守　🪖在營</span>
         </div>
 
         {rows.length === 0 ? (
@@ -124,7 +124,7 @@ export function DutyWeeklyOverviewCard({ initialWeekMon, activeRoster, mergedSlo
           <DutyWeekDayView weekDays={weekDays} rows={rows} today={todayTaipei()} />
         ) : (
           <ul className="divide-y divide-stone-100 text-sm" data-testid="duty-weekly-rows">
-            {rows.map(({ person, dayCells, leaveSpans, stayReasons }) => (
+            {rows.map(({ person, dayCells, leaveSpans, stayReasons, hourly }) => (
               <li key={person.personId} className="space-y-1.5 py-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-1">
                   <span className="text-base font-black text-stone-900">
@@ -140,21 +140,27 @@ export function DutyWeeklyOverviewCard({ initialWeekMon, activeRoster, mergedSlo
                   {dayCells.map((cell, idx) => {
                     const wd = weekDays[idx];
                     const cls = cell.state === 'LEAVE'
-                      ? (cell.shortTag === '08放'
+                      ? (cell.shortTag === '公'
+                          ? 'bg-sky-100 font-black text-sky-950 ring-1 ring-sky-300'
+                          : cell.shortTag === '08放'
                           ? 'bg-amber-100 font-black text-amber-950 ring-1 ring-amber-300'
                           : 'bg-emerald-100 font-black text-emerald-900 ring-1 ring-emerald-300')
                       : cell.state === 'STAYBEHIND'
                         ? 'bg-amber-50 font-bold text-amber-900 ring-1 ring-amber-200'
-                        : 'bg-stone-50 text-stone-500 ring-1 ring-stone-200/70';
+                        : cell.shortTag === '時' ? 'bg-sky-100 font-black text-sky-950 ring-1 ring-sky-300' : 'bg-stone-50 text-stone-500 ring-1 ring-stone-200/70';
                     return (
                       <div key={cell.date} className={`rounded-xl px-0.5 py-1.5 ${cls}`}>
                         <div className={`text-[11px] font-bold ${restDayTextCls(wd)}`}>{dowLabel(wd)} {Number(wd.slice(8))}</div>
-                        <div className="text-lg leading-tight">{cell.state === 'STAYBEHIND' ? '🛡️' : cell.state === 'LEAVE' ? (cell.shortTag === '08放' ? '🌅' : '🏖️') : '🪖'}</div>
+                        <div className="text-lg leading-tight">{cell.state === 'STAYBEHIND' ? '🛡️' : cell.state === 'LEAVE' ? (cell.shortTag === '公' ? '💼' : cell.shortTag === '08放' ? '🌅' : '🏖️') : cell.shortTag === '時' ? '⏱' : '🪖'}</div>
                         <div className="text-[11px] font-black">{cell.shortTag === '08放' ? '08起' : cell.shortTag}</div>
                       </div>
                     );
                   })}
                 </div>
+
+                {hourly.map((h) => (
+                  <div key={h.date + h.clock} className="text-sm font-black text-sky-800">{h.official ? '💼' : '⏱'} {h.date.slice(5).replace('-', '/')} {h.official ? '洽公' : '外出'} {h.clock}（不是休假）</div>
+                ))}
 
                 {leaveSpans.length > 0 && (
                   <div className="space-y-0.5">

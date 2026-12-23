@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import type { HistoryProposal } from '../services/historyProposalService';
 import type { FractionalSettlement } from '../types/phase3Models';
-import { collection, onSnapshot, query, where, type Timestamp } from 'firebase/firestore';
+import { collection, query, where, type Timestamp } from 'firebase/firestore';
+import { onSnapshot } from '../services/syncedSnapshot';
 import { db } from '../config/firebase';
 import { C } from '../services/collections';
 import type { Account, Activation, CarryoverProposal, HistoryEntry, LeaveRecord, OpeningBalance, Personnel, Punishment, WeeklyScheduleEntry } from '../types/models';

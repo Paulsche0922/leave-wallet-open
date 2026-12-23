@@ -28,7 +28,7 @@ export interface WalletRow {
   insufficientProfile?: boolean;
   /** 補假列：本年度已核准留守轉入補假之日數（先抵預假後之淨額）；預假列：留守抵銷之預假日數 */
   staybehindAdjustDays?: number;
-  sources: ('歷史合計' | '歷史明細' | '正式假單' | '零碎折算（待月結）' | '預假折抵')[];
+  sources: ('歷史合計' | '歷史明細' | '正式假單' | '零碎折算（待月結）' | '按時數洽公' | '預假折抵')[];
 }
 
 export interface WalletYear {
@@ -197,7 +197,8 @@ export function buildWalletYear(input: WalletInput): WalletYear {
   for (const t of DAY_LEAVE_TYPE_KEYS) {
     const h = hist.get(t);
     const formalDays = formalDaysOf(t);
-    const used = Boolean(h) || formalDays > 0 || fragOf(t) > 0 || offOf(t) > 0;
+    const outHours = t !== 'OFFICIAL' ? 0 : approvedRecords.filter((r) => r.leaveType === t && r.startAt.startsWith(`${input.year}-`)).reduce((a, r) => a + (r.fractionalHours ?? 0), 0);
+    const used = Boolean(h) || formalDays > 0 || fragOf(t) > 0 || offOf(t) > 0 || outHours > 0;
     const showQuotaRow = ALWAYS_SHOWN.includes(t) || (t === 'INDIGENOUS' && input.isIndigenous) || quotaDaysOf(rules, t, input.year) !== null;
     if (!used && !showQuotaRow && !(t === 'COMPENSATORY' && stay.compensatoryCreditDays > 0)) continue;
 
@@ -205,7 +206,7 @@ export function buildWalletYear(input: WalletInput): WalletYear {
     let days = 0;
     if (h) { sources.push(h.mode === 'SUMMARY' ? '歷史合計' : '歷史明細'); days = Math.round((days + h.days) * 2) / 2; }
     if (formalDays > 0) { sources.push('正式假單'); days = Math.round((days + formalDays) * 2) / 2; }
-    if (fragOf(t) > 0) { sources.push('零碎折算（待月結）'); days = Math.round((days + fragOf(t)) * 2) / 2; }
+    if (fragOf(t) > 0) { sources.push(t === 'OFFICIAL' ? '按時數洽公' : '零碎折算（待月結）'); days = Math.round((days + fragOf(t)) * 2) / 2; }
     if (offOf(t) > 0) { sources.push('預假折抵'); days = Math.round((days + offOf(t)) * 2) / 2; }
 
     const q = quotaFor(input, t, opening, input.isIndigenous, rules);
@@ -233,7 +234,8 @@ export function buildWalletYear(input: WalletInput): WalletYear {
       note = '此年度無期初額度資料';
     }
 
-    if (fragOf(t) > 0) note = `${note ? `${note}；` : ''}已用含零碎假折算 ${fragOf(t)} 日（每滿 4 小時先扣 0.5 日，月底月結入帳）`;
+    if (outHours > 0) note = `${note ? `${note}；` : ''}按時數出去共 ${outHours} 小時（每滿 4 小時算 0.5 日，已含在「已用」；公假不扣假）`;
+    else if (fragOf(t) > 0) note = `${note ? `${note}；` : ''}已用含零碎假折算 ${fragOf(t)} 日（每滿 4 小時先扣 0.5 日，月底月結入帳）`;
     rows.push({
       leaveType: t, label: LEAVE_TYPES[t].label, usedDays: days, opening: openingVal, remaining, note,
       ...(q.insufficientProfile ? { insufficientProfile: true } : {}),

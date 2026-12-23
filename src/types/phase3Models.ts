@@ -238,4 +238,6 @@ export interface DutyReturnCheckoff {
   returnClock: string;
   checked: boolean;
   checkedAt: string | null;
+  /** 本人按的返營回報 */
+  bySelf?: boolean;
 }

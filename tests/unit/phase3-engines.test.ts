@@ -61,6 +61,8 @@ describe('Phase 3 核心引擎：結訓假吃假、零碎池月結、7.0日營�
     expect(classifyLeaveHours(2.5)).toMatchObject({ ok: true, tier: 'FRACTIONAL_POOL', days: 0, fractionalHours: 2.5 });
     expect(classifyLeaveHours(4.5)).toMatchObject({ ok: true, tier: 'HALF_DAY', days: 0.5, fractionalHours: 0 });
     expect(classifyLeaveHours(8.0)).toMatchObject({ ok: true, tier: 'FULL_DAY', days: 1.0, fractionalHours: 0 });
+    expect(classifyLeaveHours(10)).toMatchObject({ ok: true, tier: 'FULL_DAY', days: 1.0, fractionalHours: 2 });
+    expect(classifyLeaveHours(10.5).ok).toBe(false);
 
     const p = makePerson('p1', '王測試');
     const records: LeaveRecord[] = [

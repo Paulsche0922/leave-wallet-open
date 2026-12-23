@@ -11,6 +11,7 @@ import { publicRosterDoc } from './docBuilders';
 import { leaveRequestDocData } from './leaveRequestService';
 import { assertSyncDocSafe, type RollcallLeaveSyncDoc } from './rollcallSyncContract';
 import { emitActivityNotice } from './activityNoticeService';
+import { usesFragmentPool } from '../constants/leaveTypes';
 
 export * from './returnRefillService';
 
@@ -51,7 +52,7 @@ export function computeUnsettledFractionalAtSeparation(
   );
   let hours = 0;
   for (const r of records) {
-    if (r.personId !== person.personId || r.status !== 'APPROVED' || (r.fractionalHours ?? 0) <= 0) continue;
+    if (r.personId !== person.personId || r.status !== 'APPROVED' || !usesFragmentPool(r.leaveType) || (r.fractionalHours ?? 0) <= 0) continue;
     if (person.returnResetDate && r.startAt.slice(0, 10) < person.returnResetDate) continue;
     const ymKey = `${r.startAt.slice(0, 7)}_${r.leaveType}`;
     if (settledYmTypes.has(ymKey)) continue;

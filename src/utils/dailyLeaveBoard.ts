@@ -32,7 +32,10 @@ export interface DayPerson {
 }
 
 const DEAD = new Set(['DRAFT', 'REJECTED_BY_HR', 'CANCELLED']);
-const typeLabel = (t: LeaveType) => LEAVE_TYPES[t]?.label ?? t;
+/** 公假就是洽公：假況與名冊一律寫「洽公」，跟休假分開算 */
+export const OFFICIAL_LABEL = '洽公';
+const official = (label: string) => (label === LEAVE_TYPES.OFFICIAL.label ? OFFICIAL_LABEL : label);
+const typeLabel = (t: LeaveType) => official(LEAVE_TYPES[t]?.label ?? t);
 const uniq = (a: string[]) => [...new Set(a.map((x) => x.trim()).filter(Boolean))];
 const ymdOf = (iso: string | null | undefined) => (iso ? iso.slice(0, 10) : '');
 
@@ -53,7 +56,7 @@ function scheduleItem(s: WeeklyScheduleEntry, date: YMD): DayItem | null {
   const onDay = kind === 'LEAVE' ? all.filter((i) => i.date === date) : [];
   const tags: DayLeaveTag[] = (onDay.length ? onDay : all).map((i) => i.tag);
   const reasons = s.allocations.filter((a) => tags.includes(a.leaveType)).map((a) => [a.reason, a.ritualName ?? ''].filter(Boolean).join('・'));
-  return { id: s.id, kind, types: uniq(tags.map(dayLeaveLabel)), startAt, endAt: s.endAt, reason: uniq([...reasons, s.taskNote ?? '']).join('；'), pending: s.status !== 'APPROVED' };
+  return { id: s.id, kind, types: uniq(tags.map((t) => official(dayLeaveLabel(t)))), startAt, endAt: s.endAt, reason: uniq([...reasons, s.taskNote ?? '']).join('；'), pending: s.status !== 'APPROVED' };
 }
 
 function requestItem(r: LeaveRequest, date: YMD): DayItem | null {
@@ -119,11 +122,15 @@ export function buildDailyBoard(o: DailyBoardInput): DayPerson[] {
 
 export interface DayFilter { type: string | null; department: string | null; rank: string | null }
 export const IN_CAMP = '在營（沒請假）';
+/** 休假全部：慰、補、預、事、榮、例假等都算，請幾小時也算；洽公、外散宿、留守、不在營不算 */
+export const ON_LEAVE = '休假（全部）';
+const isLeaveItem = (i: DayItem) => (i.kind === 'LEAVE' || i.kind === 'HOURS') && i.types.some((t) => t !== OFFICIAL_LABEL);
+const matchType = (i: DayItem, type: string) => (type === ON_LEAVE ? isLeaveItem(i) : i.types.includes(type));
 /** rank 可填官士兵（OFFICER／NCO／ENLISTED）或單一級職；選了假別就只留那種假的項目 */
 export function filterDailyBoard(list: readonly DayPerson[], f: DayFilter): DayPerson[] {
   return list
     .filter((p) => (!f.department || p.department === f.department) && (!f.rank || p.tier === f.rank || p.rank === f.rank))
-    .map((p) => (f.type && f.type !== IN_CAMP ? { ...p, items: p.items.filter((i) => i.types.includes(f.type!)) } : p))
+    .map((p) => (f.type && f.type !== IN_CAMP ? { ...p, items: p.items.filter((i) => matchType(i, f.type!)) } : p))
     .filter((p) => !f.type || (f.type === IN_CAMP) === (p.items.length === 0));
 }
 

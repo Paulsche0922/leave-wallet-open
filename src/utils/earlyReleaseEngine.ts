@@ -32,6 +32,15 @@ export function upcomingEarlyReleases(releases: readonly EarlyRelease[], today: 
   return releases.filter((r) => r.status === 'APPROVED' && r.date >= today && r.date <= end).sort((a, b) => a.date.localeCompare(b.date));
 }
 
+/** 慶祝公告：最近一筆還沒看過的；改了時間算新的一則 */
+export function nextEarlyReleaseToCelebrate(releases: readonly EarlyRelease[], today: YMD, seen: readonly string[]): { release: EarlyRelease; key: string } | null {
+  for (const release of upcomingEarlyReleases(releases, today)) {
+    const key = `${release.date}|${release.departTime}`;
+    if (!seen.includes(key)) return { release, key };
+  }
+  return null;
+}
+
 /** 已登入時由 App 同步的全連提早放假清單（點名簿同步 decideSync 在各處呼叫，統一由此讀取） */
 let registry: EarlyRelease[] = [];
 export function setEarlyReleaseRegistry(list: readonly EarlyRelease[]): void { registry = [...list]; }

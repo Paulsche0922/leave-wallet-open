@@ -1,6 +1,7 @@
 import type { LeaveRecord, LeaveRequest, PublicRosterEntry, RankTier, YMD } from '../types/models';
 import type { DutyNightOutBan } from './nightOutEligibilityEngine';
 import type { MergedDutySlot } from './dutyReportEngine';
+import { isOfficialOn } from './outing';
 import { RANKS } from '../constants/leaveTypes';
 
 /**
@@ -10,7 +11,8 @@ import { RANKS } from '../constants/leaveTypes';
  *   （零碎假、半日假還沒離營或已收假都不列；跨日休假保留原起假日期與總日數）
  * - 排序：時 → 0.5日 → 日，時間由少到多；同組依階級由高到低（官→士→兵）
  * - 官／士／兵人數為 0 者省略（0官2士6兵 → 2士6兵）
- * - 簡訊事由只用連長核定時填的「簡訊事由」，假單原事由（含病因）不外流
+ * - 休假的簡訊事由只用連長核定時填的「簡訊事由」，假單原事由（含病因）不外流；
+ *   洽公例外：值星要掌握去向，沒填簡訊事由就帶洽公事由
  * - 外散／外宿／禁止外散宿、當日○○休／○○收（附姓名、已過的時間不列）只在有人時顯示，不出現「無」
  */
 export const DEFAULT_UNIT_NAME: string = import.meta.env?.VITE_DEFAULT_UNIT_NAME || '本連';
@@ -48,7 +50,7 @@ export function tierCounts(items: readonly { rankTier: RankTier }[]): string {
   return `${items.length}員${parts.length ? `（${parts.join('')}）` : ''}`;
 }
 
-interface LeaveGroup { tierOrder: 0 | 1 | 2; duration: number; startSort: string; heading: string; people: (Named & { note: string })[] }
+interface LeaveGroup { official: boolean; tierOrder: 0 | 1 | 2; duration: number; startSort: string; heading: string; people: (Named & { note: string })[] }
 interface ClockGroup { clock: string; people: Map<string, Named> }
 
 /** 依時段判斷：時（零碎）／0.5 日／日 */
@@ -89,6 +91,8 @@ export function formatDutySmsReport(opts: {
   const reqByCalId = new Map((opts.leaveRequests ?? []).filter((r) => r.status === 'APPROVED').map((r) => [`LR_${r.id}`, r]));
 
   const onLeave = new Map<string, Named>();
+  const onOfficial = new Map<string, Named>();
+  const onHourly = new Map<string, Named>();
   const groups = new Map<string, LeaveGroup>();
   const departs = new Map<string, ClockGroup>();
   const returns = new Map<string, ClockGroup>();
@@ -116,30 +120,34 @@ export function formatDutySmsReport(opts: {
 
     const nowAway = hasTimes ? startMs <= capMs && capMs < endMs : startDate <= focus && focus <= endDate;
     if (!nowAway) continue;
-    onLeave.set(s.personId, named);
-
+    const official = isOfficialOn(s, focus) || reqByCalId.get(s.id)?.leaveType === 'OFFICIAL';
     const { kind, amount } = classify(s, reqByCalId.get(s.id));
+    (official ? onOfficial : kind === 0 ? onHourly : onLeave).set(s.personId, named);
     const span = kind === 2 || !hasTimes
       ? `${toRoc(startDate)}-${toRoc(endDate)}`
       : `${toRoc(s.startAt!)} ${hhmm(s.startAt!)}-${toRoc(s.endAt!)} ${hhmm(s.endAt!)}`;
-    const heading = `${fmtNum(amount)}${kind === 0 ? '時' : '日'}休假（${span}）`;
-    const key = `${kind}|${amount}|${span}`;
-    const g = groups.get(key) ?? { tierOrder: kind, duration: amount, startSort: s.startAt ?? startDate, heading, people: [] };
+    const heading = `${fmtNum(amount)}${kind === 0 ? '時' : '日'}${official ? '洽公' : '休假'}（${span}）`;
+    const key = `${official}|${kind}|${amount}|${span}`;
+    const g = groups.get(key) ?? { official, tierOrder: kind, duration: amount, startSort: s.startAt ?? startDate, heading, people: [] };
     const note = opts.smsNotes?.get(s.id);
     if (!g.people.some((x) => x.personDisplayName === named.personDisplayName)) {
-      g.people.push({ ...named, note: note ? `（臨時請假：${note}）` : '' });
+      g.people.push({ ...named, note: note ? `（臨時請假：${note}）` : official && s.officialReason ? `（${s.officialReason}）` : '' });
     }
     groups.set(key, g);
   }
 
   const leaveNow = active.filter((p) => onLeave.has(p.personId));
-  const inCamp = active.filter((p) => !onLeave.has(p.personId));
+  const officialNow = active.filter((p) => onOfficial.has(p.personId) && !onLeave.has(p.personId));
+  const hourlyNow = active.filter((p) => onHourly.has(p.personId) && !onLeave.has(p.personId) && !onOfficial.has(p.personId));
+  const inCamp = active.filter((p) => !onLeave.has(p.personId) && !onOfficial.has(p.personId) && !onHourly.has(p.personId));
   const lines: string[] = [
     `${unit}（${toRoc(focus)}）`,
     '',
     `應到：${tierCounts(active)}`,
     `實到：${tierCounts(inCamp)}`,
     `休假：${tierCounts(leaveNow)}`,
+    ...(hourlyNow.length ? [`時休假：${tierCounts(hourlyNow)}`] : []),
+    ...(officialNow.length ? [`洽公：${tierCounts(officialNow)}`] : []),
   ];
   const block = (title: string, people: readonly Named[]) => {
     lines.push('');

@@ -1,4 +1,4 @@
-import { DAY_LEAVE_TYPE_KEYS, LEAVE_TYPES } from '../constants/leaveTypes';
+import { usesFragmentPool, DAY_LEAVE_TYPE_KEYS, LEAVE_TYPES } from '../constants/leaveTypes';
 import type { FractionalSettlement, LeaveRecord, LeaveType, Personnel } from '../types/models';
 import { personName } from '../hooks/useLedger';
 
@@ -6,7 +6,7 @@ import { personName } from '../hooks/useLedger';
  * 三段請假時數級距與月底零碎假時池結算引擎（SPEC §5.2、§5.3、AGENTS §2.6）：
  * - 0.5 ~ 3.5 小時：當次 days = 0、fractionalHours = h，進入該假別零碎池；月底每滿 4.0h 進位扣 0.5 日，未滿 4.0h 零頭跨月保留。
  * - 4.0 ~ 7.5 小時：當次直接計 0.5 日（fractionalHours = 0）。
- * - >= 8.0 小時（單日）：當次直接計 1.0 日（fractionalHours = 0）。
+ * - 8.0 ~ 10 小時（單日）：8 小時計 1.0 日，超過 8 小時的部分（fractionalHours = h - 8）進該假別零碎池；例：10 小時＝1 日＋2 小時。
  * - 12 月底跨年連動跨年三分類：RESET 類（慰／事／病／祭儀等）未滿 4h 之零頭強制歸零；CARRY 類（補／榮／預）全額跨年保留。
  */
 export type HourBracketTier = 'FRACTIONAL_POOL' | 'HALF_DAY' | 'FULL_DAY';
@@ -21,10 +21,10 @@ export interface HourBracketResult {
 }
 
 export function classifyLeaveHours(hours: number): HourBracketResult {
-  if (!Number.isFinite(hours) || hours < 0.5 || hours > 8.0 || Math.abs((hours * 2) % 1) > 1e-6) {
+  if (!Number.isFinite(hours) || hours < 0.5 || hours > 10 || Math.abs((hours * 2) % 1) > 1e-6) {
     return {
       ok: false,
-      error: '請假時數須為 0.5～8.0 小時之間（以 0.5 小時為單位）',
+      error: '請假時數須為 0.5～10 小時之間（以 0.5 小時為單位）',
       tier: 'FRACTIONAL_POOL',
       days: 0,
       fractionalHours: 0,
@@ -51,13 +51,14 @@ export function classifyLeaveHours(hours: number): HourBracketResult {
       label: `${hours} 小時（4.0～7.5h 依規計 0.5 日）`,
     };
   }
+  const extra = Math.round((hours - 8) * 2) / 2;
   return {
     ok: true,
     error: null,
     tier: 'FULL_DAY',
     days: 1.0,
-    fractionalHours: 0,
-    label: `${hours} 小時（≥ 8.0h 依規計 1.0 日）`,
+    fractionalHours: extra,
+    label: extra > 0 ? `${hours} 小時（8 小時計 1.0 日，多的 ${extra} 小時進零碎池）` : `${hours} 小時（8.0h 依規計 1.0 日）`,
   };
 }
 
@@ -173,7 +174,7 @@ export function previewMonthlyFractionalSettlements(opts: {
           && (!p.returnResetDate || r.startAt.slice(0, 10) >= p.returnResetDate))
         .reduce((acc, r) => Math.round((acc + (r.fractionalHours ?? 0)) * 2) / 2, 0);
 
-      if (carryInHours <= 0 && addedHours <= 0) continue;
+      if (!usesFragmentPool(lt) || (carryInHours <= 0 && addedHours <= 0)) continue;
 
       const br = computeFractionalBreakdown(carryInHours + addedHours, month, lt);
       items.push({

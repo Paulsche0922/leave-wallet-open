@@ -1,3 +1,4 @@
+import { isHourlyAway } from './hourlyAway';
 import type {
   DutyRoster, ManningRulesConfig, PublicCalendarEntry, PublicRosterEntry,
   RankTier, WeeklyScheduleEntry, YMD,
@@ -37,12 +38,13 @@ export type ScheduleLikeSlot = Pick<
 
 /** 判斷某筆排假於特定日曆日 ymd 是否屬於離營休假日 */
 export function isPersonOnLeaveOnDate(
-  slot: Pick<ScheduleLikeSlot, 'mode' | 'leaveStartDate' | 'leaveEndDate'> & { status?: string; state?: string },
+  slot: Pick<ScheduleLikeSlot, 'mode' | 'leaveStartDate' | 'leaveEndDate'> & { status?: string; state?: string; startAt?: string | null; endAt?: string | null },
   ymd: YMD,
 ): boolean {
   if ('status' in slot && slot.status === 'REJECTED_BY_HR') return false;
   if ('state' in slot && slot.state === 'CANCELLED') return false;
   if (slot.mode !== 'LEAVE' || !slot.leaveStartDate || !slot.leaveEndDate) return false;
+  if (isHourlyAway(slot)) return false; // 只出去幾小時的人當天仍算在營
   return ymd >= slot.leaveStartDate && ymd <= slot.leaveEndDate;
 }
 

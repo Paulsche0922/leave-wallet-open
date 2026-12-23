@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { collection, onSnapshot, query, where } from 'firebase/firestore';
+import { collection, query, where } from 'firebase/firestore';
+import { onSnapshot } from '../services/syncedSnapshot';
 import { db } from '../config/firebase';
 import { C } from '../services/collections';
 import type { Personnel, SixTierRole, WeeklyScheduleEntry } from '../types/models';
@@ -10,6 +11,8 @@ import { useAllSchedules, usePersonnelList } from './useLedger';
 import { useAllLeaveRequests, useAllSwapRequests, usePersonLeaveRequests, usePersonSwapRequests } from './usePhase3Data';
 import { useAllSeniorityRequests, usePersonSeniorityData } from './useCalendarAndCalculator';
 import { buildUpdateFeed, type UpdateItem } from '../utils/updateFeedEngine';
+import { NEWS_DAYS } from '../utils/newsList';
+import { groupPending } from '../utils/dutyRange';
 import {
   filterUnreadActivity, markActivitySeen as persistActivitySeen, readActivitySeen,
   useAllActivityNotices, usePersonActivityNotices,
@@ -24,7 +27,7 @@ import { todayTaipei } from '../utils/taipeiTime';
 import { useAdvanceOffsets } from '../services/advanceOffsetService';
 import { isSwapNotice, swapChangedMs, swapSeenKey } from '../components/duty/DutySwapNoticeCard';
 
-export type BadgeRoute = 'wallet' | 'calendar' | 'review' | 'people' | 'duty';
+export type BadgeRoute = 'news' | 'calendar' | 'review' | 'people' | 'duty';
 export interface TileBadge { count: number; hint: string }
 
 const seenKey = (uid: string) => `lw_seen_updates_${uid}`;
@@ -45,7 +48,7 @@ function useOwnSchedules(personId: string, enabled: boolean): WeeklyScheduleEntr
 
 /**
  * 首頁大方塊右上角紅色數字提醒：
- * - 存摺：我的休假被核定、剔退、調整、連長永久刪除、人員異動等「別人動過」的新消息（看過即清除）
+ * - 通知公告：我的休假被核定、剔退、調整、連長永久刪除、人員異動等「別人動過」的新消息（看過即清除）
  * - 行事曆：我要處理的事（待回報假別、被剔退要重送、同袍邀我換班）
  * - 簽核：輪到我審的單（初審／複審／外散宿管制呈報與禁止申請）
  * - 人事：待核定身分
@@ -65,7 +68,7 @@ export function useHomeBadges(opts: { uid: string; personId: string; roles: read
   const ownOnly = useOwnSchedules(personId, !staff);
   const myReqs = usePersonLeaveRequests(personId).data;
   const mySwaps = usePersonSwapRequests(personId);
-  const myActivity = usePersonActivityNotices(personId);
+  const myActivity = usePersonActivityNotices(personId, NEWS_DAYS);
   const allActivity = useAllActivityNotices(watchActivity);
   const allReqs = useAllLeaveRequests(staff).data;
   const swapWatcher = opts.role === 'hr' || isDuty;
@@ -99,7 +102,7 @@ export function useHomeBadges(opts: { uid: string; personId: string; roles: read
     return dates.size;
   }, [watchNightOut, upcomingDayApprovals, todayDutyBans.length, today, opts.role]);
   const extraReqTodo = opts.role === 'commander' || opts.role === 'hr'
-    ? pendingBanProposals.length + upcomingPendingBans.length + upcomingPendingDirs.length
+    ? pendingBanProposals.length + groupPending(upcomingPendingBans).length + upcomingPendingDirs.length
     : 0;
   const nightOutTodo = nightOutDayTodo + extraReqTodo;
 
@@ -117,9 +120,15 @@ export function useHomeBadges(opts: { uid: string; personId: string; roles: read
     [uid, personId, mySchedules, myReqs, mySwaps, seen, absence, myActivity],
   );
 
+  // 通知公告頁：同樣的來源往回看 2 週（看過的也留著）
+  const history = useMemo(
+    () => buildUpdateFeed({ uid, personId, schedules: mySchedules, requests: myReqs, swaps: mySwaps, sinceMs: Date.now() - NEWS_DAYS * 86400000, absence, activityNotices: myActivity }),
+    [uid, personId, mySchedules, myReqs, mySwaps, absence, myActivity],
+  );
+
   const badges = useMemo(() => {
     const out: Partial<Record<BadgeRoute, TileBadge>> = {};
-    if (feed.length) out.wallet = { count: feed.length, hint: '有新消息，點開查看' };
+    if (feed.length) out.news = { count: feed.length, hint: '有新消息，點開查看' };
     const todo = mySchedules.filter((s) => s.mode === 'LEAVE' && (needsLeaveTypeReport(s) || (s.status === 'REJECTED_BY_HR' && !s.voidedByCommander))).length
       + mySwaps.filter((w: SwapRequest) => w.status === 'AWAITING_COUNTERPARTY' && (
         (w.targetPersonId === personId && !w.counterpartyConfirmedByUid) || (w.requesterPersonId === personId && w.requesterConfirmed === false)
@@ -158,7 +167,7 @@ export function useHomeBadges(opts: { uid: string; personId: string; roles: read
 
   const pendingReports = useMemo(() => mySchedules.filter(needsLeaveTypeReport), [mySchedules]);
   return {
-    badges, feed, markSeen, pendingReports,
+    badges, feed, history, markSeen, pendingReports,
     activityNotices: allActivity, activityUnreadCount: activityUnread.length, markActivityRead,
   };
 }

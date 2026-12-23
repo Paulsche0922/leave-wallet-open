@@ -1,4 +1,4 @@
-import { LEAVE_TYPES } from '../constants/leaveTypes';
+import { usesFragmentPool, LEAVE_TYPES } from '../constants/leaveTypes';
 import type { PickedDayVisual } from '../components/calendar/UnitMonthCalendar';
 import type { PreSubmitPreviewModel } from '../components/calendar/LeavePreSubmitSummaryCard';
 import type { LeaveType, YMD } from '../types/models';
@@ -114,7 +114,7 @@ export function buildLeavePreSubmitModel(opts: {
         key: `${yr}_${t}_hrs`, year: yr, leaveType: t, leaveLabel: LEAVE_TYPES[t].label,
         currentAvailable: cur, deductDays: deduct, projectedRemaining: cur === null ? null : Math.round((t === 'ADVANCE' ? cur + deduct : cur - deduct) * 2) / 2,
         isAdvanceDebt: t === 'ADVANCE',
-        fractionalHoursNote: frac > 0 ? `本次 ${frac} 小時進${LEAVE_TYPES[t].label}零碎池（滿 4 小時扣 0.5 日）${t === 'ADVANCE' ? '，是欠部隊的時數，之後要還' : ''}` : null,
+        fractionalHoursNote: frac > 0 && !usesFragmentPool(t) ? `本次 ${frac} 小時只記時數（公假不扣假、不進零碎池）` : frac > 0 ? `本次 ${frac} 小時進${LEAVE_TYPES[t].label}零碎池（滿 4 小時扣 0.5 日）${t === 'ADVANCE' ? '，是欠部隊的時數，之後要還' : ''}` : null,
       };
     });
     return {
@@ -152,7 +152,9 @@ export function buildLeavePreSubmitModel(opts: {
       currentAvailable: cur, deductDays: sd.days,
       projectedRemaining: cur === null ? null : Math.round((cur - sd.days) * 2) / 2,
       isAdvanceDebt: opts.leaveType === 'ADVANCE',
-      fractionalHoursNote: sd.fractionalHours > 0
+      fractionalHoursNote: sd.fractionalHours > 0 && !usesFragmentPool(opts.leaveType)
+        ? `本次 ${sd.fractionalHours} 小時只記時數（公假不扣假、不進零碎池）`
+        : sd.fractionalHours > 0
         ? `本次計入當月零碎池 ${sd.fractionalHours} 小時（月底滿 4 小時折算 0.5 日）`
         : null,
     }];

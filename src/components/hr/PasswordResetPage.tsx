@@ -9,7 +9,7 @@ import {
   maskResetCode, resetRecordStatus, revokePasswordResetCode, type PasswordResetRecord, type ResetCodeStatus,
 } from '../../services/passwordResetService';
 import type { Account, Personnel } from '../../types/models';
-import { activeDutyRole } from '../../utils/rbacGuard';
+import { activeDutyRole, dutyForAccount } from '../../utils/rbacGuard';
 import { formatTaipeiDateTime } from '../../utils/taipeiTime';
 import PersonTileGrid from '../people/PersonTileGrid';
 import { Badge, Button, Card, Empty, Input, Notice, Segmented, Sheet } from '../ui';
@@ -93,7 +93,7 @@ export default function PasswordResetPage({ session }: PageProps) {
 
   const openPerson = openPersonId ? personById.get(openPersonId) ?? null : null;
   const openAcct = openPerson ? acctByPerson.get(openPerson.personId) ?? null : null;
-  const openDuty = openAcct ? activeDutyRole(openAcct.uid, session.duty) : null;
+  const openDuty = openAcct ? activeDutyRole(openAcct.uid, dutyForAccount(session.duty, openAcct.uid, openAcct.personId)) : null;
   const openResets = openPerson ? sortedResets.filter((r) => r.personId === openPerson.personId) : [];
 
   const revoke = async (r: PasswordResetRecord) => {

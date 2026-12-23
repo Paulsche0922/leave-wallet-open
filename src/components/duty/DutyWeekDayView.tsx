@@ -4,18 +4,20 @@ import type { WeeklyPersonOverviewRow } from '../../utils/dutyReportEngine';
 import { restDayTextCls } from '../../utils/nationalHolidays';
 import { dowLabel } from '../../utils/taipeiTime';
 
-type Status = 'LEAVE' | 'EARLY' | 'STAY' | 'CAMP';
+type Status = 'LEAVE' | 'EARLY' | 'OFFICIAL' | 'STAY' | 'CAMP';
 const META: Record<Status, { icon: string; label: string; tile: string; chip: string }> = {
   LEAVE: { icon: '🏖️', label: '休假', tile: 'bg-emerald-50 text-emerald-900 ring-emerald-300', chip: 'bg-emerald-100 text-emerald-950 ring-emerald-300' },
   EARLY: { icon: '🌅', label: '08:00 起假', tile: 'bg-orange-50 text-orange-900 ring-orange-300', chip: 'bg-orange-100 text-orange-950 ring-orange-300' },
+  OFFICIAL: { icon: '💼', label: '洽公外出', tile: 'bg-sky-50 text-sky-900 ring-sky-300', chip: 'bg-sky-100 text-sky-950 ring-sky-300' },
   STAY: { icon: '🛡️', label: '留守', tile: 'bg-amber-50 text-amber-900 ring-amber-300', chip: 'bg-amber-100 text-amber-950 ring-amber-300' },
   CAMP: { icon: '🪖', label: '在營', tile: 'bg-stone-50 text-stone-700 ring-stone-300', chip: 'bg-white text-stone-800 ring-stone-200' },
 };
-const ORDER: Status[] = ['LEAVE', 'EARLY', 'STAY', 'CAMP'];
+const ORDER: Status[] = ['LEAVE', 'EARLY', 'OFFICIAL', 'STAY', 'CAMP'];
 
 const statusOf = (r: WeeklyPersonOverviewRow, idx: number): Status => {
   const c = r.dayCells[idx];
   if (c.state === 'STAYBEHIND') return 'STAY';
+  if (c.shortTag === '公' || c.shortTag === '時') return 'OFFICIAL'; // 洽公與只出去幾小時：自成一格，不算休假也不算在營
   if (c.state === 'LEAVE') return c.shortTag === '08放' ? 'EARLY' : 'LEAVE';
   return 'CAMP';
 };
@@ -31,7 +33,7 @@ export default function DutyWeekDayView({ weekDays, rows, today }: { weekDays: r
   const idx = Math.min(dayIdx, weekDays.length - 1);
 
   const perDay = useMemo(() => weekDays.map((_, i) => {
-    const counts: Record<Status, number> = { LEAVE: 0, EARLY: 0, STAY: 0, CAMP: 0 };
+    const counts: Record<Status, number> = { LEAVE: 0, EARLY: 0, OFFICIAL: 0, STAY: 0, CAMP: 0 };
     for (const r of rows) counts[statusOf(r, i)] += 1;
     return counts;
   }), [weekDays, rows]);
@@ -72,7 +74,7 @@ export default function DutyWeekDayView({ weekDays, rows, today }: { weekDays: r
       </div>
 
       <div className="text-sm font-black text-stone-800">② {day.slice(5).replace('-', '/')}（週{dowLabel(day)}）點狀態看名單</div>
-      <div className="grid grid-cols-4 gap-1.5">
+      <div className="grid grid-cols-5 gap-1">
         {ORDER.map((st) => {
           const m = META[st];
           const on = st === status;
@@ -99,11 +101,14 @@ export default function DutyWeekDayView({ weekDays, rows, today }: { weekDays: r
             <ul className="grid grid-cols-2 gap-1.5">
               {list.map((r) => {
                 const span = r.leaveSpans.find((sp) => sp.spanText) ?? null;
+                const outs = r.hourly.filter((h) => h.date === day);
                 return (
                   <li key={r.person.personId} className={`rounded-xl px-2.5 py-2 ring-1 ${META[status].chip}`}>
                     <div className="text-base font-black leading-tight">{r.person.personDisplayName}</div>
+                    {status === 'OFFICIAL' && outs.map((h) => <div key={h.clock} className="text-sm font-black leading-snug">{h.official ? '洽公' : '外出'} {h.clock}{h.reason && <span className="block break-words text-xs font-bold">事由：{h.reason}</span>}</div>)}
+                    {status === 'OFFICIAL' && outs.length === 0 && span?.reason && <div className="break-words text-xs font-bold">事由：{span.reason}</div>}
                     {status === 'STAY' && r.stayReasons[0] && <div className="text-xs font-semibold">{r.stayReasons.join('、')}</div>}
-                    {(status === 'LEAVE' || status === 'EARLY') && span && (
+                    {(status === 'LEAVE' || status === 'EARLY' || (status === 'OFFICIAL' && outs.length === 0)) && span && (
                       <div className="text-xs font-semibold leading-snug">{span.spanText}{span.deputyName ? `｜代理 ${span.deputyName}` : ''}</div>
                     )}
                   </li>

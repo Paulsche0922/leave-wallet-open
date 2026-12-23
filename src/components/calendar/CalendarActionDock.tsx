@@ -1,7 +1,9 @@
 import { REST_ONLY } from '../../utils/leaveDateGuard';
 import { useEffect, useState, type ReactNode } from 'react';
 import { CalendarDays, CheckCircle2, ChevronLeft, ChevronRight, Hand, X } from 'lucide-react';
-import type { YMD } from '../../types/models';
+import type { UnitTask, YMD } from '../../types/models';
+import { overlappingTasks } from '../../utils/unitTaskOverlap';
+import TaskOverlapWarning from './TaskOverlapWarning';
 import type { LeaveDurationMode } from '../../utils/leaveValidationEngine';
 import { classifyRegularHolidaysInRange } from '../../utils/nationalHolidays';
 import { dowLabel } from '../../utils/taipeiTime';
@@ -30,6 +32,8 @@ export interface CalendarActionDockProps {
   onSuccessShown?: () => void;
   /** 目前動作的填寫面板（一直掛著，關起卡片也不會清掉已填內容） */
   children: ReactNode;
+  /** 連上公開任務：框到任務日期就跳紅色警告 */
+  unitTasks?: readonly UnitTask[];
 }
 
 /**
@@ -60,6 +64,7 @@ export default function CalendarActionDock(p: CalendarActionDockProps) {
   const reg = pickStart && pickEnd ? classifyRegularHolidaysInRange(pickStart, pickEnd).regularHolidays.length : 0;
   const restOnly = reg > 0 && reg === pickedDaysCount;
   const staffTools = p.canScheduleWeek || p.canScheduleStaybehind;
+  const hitTasks = overlappingTasks(p.unitTasks ?? [], pickStart, pickEnd);
   const choosing = activeAction === null || (restOnly && activeAction === 'leave');
   const rangeText = pickStart && pickEnd
     ? (pickStart === pickEnd ? `${md(pickStart)} 單日` : `${md(pickStart)}～${md(pickEnd)}`)
@@ -80,6 +85,7 @@ export default function CalendarActionDock(p: CalendarActionDockProps) {
               <X size={16} className="mt-0.5 shrink-0 opacity-80" />
             </button>
           )}
+          <TaskOverlapWarning tasks={hitTasks} className="mx-auto mb-2 w-full max-w-xl" />
           <div className="mx-auto flex max-w-xl items-center gap-2 rounded-2xl bg-stone-900/95 p-2 pl-3 text-white shadow-2xl ring-1 ring-black/20 backdrop-blur">
             {pickStart || activeAction ? (
               <>
@@ -109,17 +115,16 @@ export default function CalendarActionDock(p: CalendarActionDockProps) {
       <div className={open ? 'fixed inset-0 z-40 flex items-end justify-center bg-black/45 sm:items-center' : 'hidden'}
         onClick={() => setOpen(false)} data-testid="calendar-dock-sheet">
         <div role="dialog" aria-label="請假申請" onClick={(e) => e.stopPropagation()}
-          className="flex max-h-[92vh] w-full max-w-xl flex-col rounded-t-3xl bg-stone-50 shadow-2xl sm:rounded-3xl">
-          <div className="shrink-0 px-4 pb-2 pt-2">
-            <div className="mx-auto mb-2 h-1.5 w-12 rounded-full bg-stone-300" />
+          className="flex h-[100dvh] w-full max-w-xl flex-col bg-stone-50 pt-[env(safe-area-inset-top)] shadow-2xl sm:h-auto sm:max-h-[92vh] sm:rounded-3xl sm:pt-0">
+          <div className="shrink-0 border-b border-stone-200 px-4 pb-2 pt-3">
             <div className="flex items-center gap-2">
               {!choosing && (
                 <button type="button" aria-label="換別的方式" onClick={() => p.onSelectAction(null)}
                   className="tap grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-white ring-1 ring-stone-200"><ChevronLeft size={20} /></button>
               )}
               <div className="min-w-0 flex-1">
-                <div className="text-base font-black leading-tight text-stone-900">{choosing ? (restOnly ? '例假' : '要做什麼？') : ACTION_LABEL[activeAction!]}・{rangeText}</div>
-                <div className="truncate text-xs font-bold text-stone-500">{subText}</div>
+                <div className="text-xl font-black leading-tight text-stone-900">{choosing ? (restOnly ? '例假' : '要做什麼？') : ACTION_LABEL[activeAction!]}・{rangeText}</div>
+                <div className="text-[13px] font-bold leading-snug text-stone-500">{subText}</div>
               </div>
               <button type="button" aria-label="收起，回月曆改日期" onClick={() => setOpen(false)}
                 className="tap flex h-11 shrink-0 items-center gap-1 rounded-xl bg-white px-2.5 text-xs font-black text-stone-700 ring-1 ring-stone-200">
@@ -127,7 +132,8 @@ export default function CalendarActionDock(p: CalendarActionDockProps) {
               </button>
             </div>
           </div>
-          <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-8">
+          <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-8 pt-3">
+            <TaskOverlapWarning tasks={hitTasks} className="mb-3" />
             {choosing && (
               <div className="space-y-4" data-testid="calendar-role-actions">
                 {restOnly ? (
@@ -145,11 +151,11 @@ export default function CalendarActionDock(p: CalendarActionDockProps) {
                 {pickStart && (
                   <div className="grid grid-cols-2 gap-2">
                     <button type="button" onClick={() => { setOpen(false); p.onJumpToWeek(pickStart); }}
-                      className="tap flex items-center justify-center gap-1 rounded-xl bg-white text-sm font-bold text-stone-700 ring-1 ring-stone-300">
+                      className="tap flex min-h-14 items-center justify-center gap-1 rounded-2xl bg-white text-base font-black text-stone-700 ring-1 ring-stone-300">
                       <CalendarDays size={16} />看這週誰放假
                     </button>
                     <button type="button" onClick={() => { setOpen(false); p.onClearSelection(); }}
-                      className="tap flex items-center justify-center gap-1 rounded-xl bg-white text-sm font-bold text-stone-500 ring-1 ring-stone-300">
+                      className="tap flex min-h-14 items-center justify-center gap-1 rounded-2xl bg-white text-base font-black text-stone-500 ring-1 ring-stone-300">
                       <X size={16} />清除重選
                     </button>
                   </div>

@@ -1,4 +1,5 @@
-import { collection, doc, getDoc, onSnapshot, serverTimestamp, updateDoc, writeBatch, type Firestore } from 'firebase/firestore';
+import { collection, doc, getDoc, serverTimestamp, updateDoc, writeBatch, type Firestore } from 'firebase/firestore';
+import { onSnapshot } from './syncedSnapshot';
 import { useEffect, useState } from 'react';
 import { db as appDb } from '../config/firebase';
 import { C } from './collections';

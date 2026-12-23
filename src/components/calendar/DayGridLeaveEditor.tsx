@@ -14,7 +14,6 @@ import { dowLabel } from '../../utils/taipeiTime';
 import HalfDayTimesCard from './HalfDayTimesCard';
 import type { WalletYear } from '../../utils/walletEngine';
 import { expandDates } from '../../utils/weeklyScheduleEngine';
-import LeaveBalanceBoard from '../leave/LeaveBalanceBoard';
 import RitualLeavePicker from '../leave/RitualLeavePicker';
 import EventLeavePicker from '../leave/EventLeavePicker';
 import { isEventLeave } from '../../utils/eventLeaveEngine';
@@ -89,15 +88,24 @@ export default function DayGridLeaveEditor({
   const lastIsSplit = workCells.length > 0 && workCells[workCells.length - 1].am !== workCells[workCells.length - 1].pm;
 
   const typePicker = (value: LeaveType | null, onPick: (t: LeaveType) => void, label = '') => (
-    <LeaveTypeChips value={value} onPick={onPick} types={pickTypes} remainText={remainText} label={label}
+    <LeaveTypeChips value={value} onPick={onPick} types={pickTypes} remainText={remainText} label={label} noteFor={noteFor}
       disabledReason={(t) => (value === t ? '' : disabledReason(t))} />
   );
+  /** 這次用掉多少、用完剩多少（原本「我可以用的假」那塊併進假別圖示） */
+  const noteFor = (t: LeaveType) => {
+    const n = summary.find((s) => s.leaveType === t)?.days ?? 0;
+    if (!n) return null;
+    if (t === 'ADVANCE') return { text: `這次再欠 ${n}`, bad: false };
+    const r = wallet.rows.find((x) => x.leaveType === t)?.remaining;
+    if (r === null || r === undefined) return { text: `這次 ${n} 日`, bad: false };
+    const after = Math.round((Math.max(0, r) - n) * 2) / 2;
+    return after < 0 ? { text: `不夠 ${-after} 日`, bad: true } : { text: `這次 ${n} → 剩 ${after}`, bad: false };
+  };
   const unsetDays = countUnsetDays(cells);
   const allSame = workCells.length > 0 && workCells.every((c) => c.am === workCells[0].am && c.pm === workCells[0].am) ? workCells[0].am : null;
 
   return (
     <div className="space-y-3" data-testid="leave-fields-days">
-      <LeaveBalanceBoard rows={wallet.rows} year={wallet.year} using={summary} />
       {workCells.length > 0 && (
         <div className="rounded-2xl bg-stone-50 p-3 ring-1 ring-stone-200" data-testid="day-grid-set-all">
           <div className="mb-2 flex flex-wrap items-center justify-between gap-1">
@@ -106,8 +114,10 @@ export default function DayGridLeaveEditor({
               ? <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-black text-amber-900 ring-1 ring-amber-300">還有 {unsetDays} 天沒選</span>
               : <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-black text-emerald-800 ring-1 ring-emerald-300">✓ 每天都選好了</span>}
           </div>
+          <p className="mb-1.5 text-xs font-bold text-stone-600">每顆下面＝我 {wallet.year} 年還可以用的假；選了會顯示「這次用幾日 → 剩幾日」</p>
           {typePicker(allSame, setAll, '全部設為')}
-          <p className="mt-1.5 text-[11px] font-semibold text-stone-500">每顆下面是存摺剩下的天數；反灰＝沒有額度不能選。想混用不同假別，再到下面點格子一天一天改。</p>
+          <div className="mt-2 rounded-lg bg-brand-50 px-2 py-1.5 text-xs font-black text-brand-900">建議順序：慰假 → 補假 → 榮譽假，都用完才用事假或預假（預假＝先借部隊的假，之後要還）</div>
+          <p className="mt-1.5 text-[11px] font-semibold text-stone-500">想混用不同假別，再到下面點格子一天一天改。</p>
         </div>
       )}
 

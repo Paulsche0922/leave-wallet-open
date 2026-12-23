@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
-import {
-  collection, doc, onSnapshot, query, serverTimestamp, setDoc, where, type Firestore,
-} from 'firebase/firestore';
+import { collection, doc, query, serverTimestamp, setDoc, where, type Firestore } from 'firebase/firestore';
+import { onSnapshot } from './syncedSnapshot';
 import { db as defaultDb } from '../config/firebase';
 import type { DutyReturnCheckoff, YMD } from '../types/models';
 import { nowIsoTaipei } from '../utils/taipeiTime';

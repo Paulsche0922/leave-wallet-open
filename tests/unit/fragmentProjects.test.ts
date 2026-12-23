@@ -35,16 +35,16 @@ it('同名不同人、不同事由與關卡分開，整日、營長案件及已�
 
 it('假參只有一組初審，連長可直批或複審，月曆列出同組全部日期', () => {
   const hr = render('hr');
-  expect(hr.match(/整批初審通過/g)).toHaveLength(1);
-  expect(hr).toContain('1.5h');
+  expect(hr.match(/送連長/g)).toHaveLength(1);
+  expect(hr).toContain('3 天 × 0.5 小時');
   expect(hr).not.toContain('直批');
   const cmd = render('commander', rows, '2026-12-21');
-  for (const d of ['12/18','12/21','12/23','連長整批直批（3 筆）']) expect(cmd).toContain(d);
-  expect(render('commander', rows.map(r => ({ ...r, status: 'PENDING_COMMANDER' })))).toContain('整批核定（3 筆）');
+  for (const d of ['12/18','12/21','12/23','直批（3）']) expect(cmd).toContain(d);
+  expect(render('commander', rows.map(r => ({ ...r, status: 'PENDING_COMMANDER' })))).toContain('准假（3）');
 });
 it('其中一天有重疊，該組不允許直接核准', () => {
   const html = render('commander', [...rows, { ...rows[0], id: 'other', status: 'APPROVED' }]);
-  expect(html).toContain('⚠️ 與已送出');
+  expect(html).toContain('與已送出');
   expect(html).toMatch(/<button[^>]*disabled=""/);
-  expect(html).toContain('連長整批直批（2 筆）');
+  expect(html).toContain('直批（2）');
 });

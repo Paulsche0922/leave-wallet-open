@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { collection, doc, onSnapshot, query, where } from 'firebase/firestore';
+import { collection, doc, query, where } from 'firebase/firestore';
+import { onSnapshot } from '../services/syncedSnapshot';
 import { db } from '../config/firebase';
 import { C } from '../services/collections';
 import type {

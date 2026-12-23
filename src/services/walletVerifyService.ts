@@ -13,6 +13,7 @@ import { ruleMapFromDocs } from '../constants/leaveRulesHelp';
 import { fetchHonorGrantsFromServer } from './honorGrantService';
 
 import { pendingDemand, requestDemand, scheduleDemand, type WalletDemand } from '../utils/walletDemand';
+import { usesFragmentPool } from '../constants/leaveTypes';
 const NON_DRAFT = ['AWAITING_REPORT', 'PENDING_HR', 'REJECTED_BY_HR', 'PENDING_COMMANDER', 'APPROVED'];
 
 export interface WalletVerifyTarget {
@@ -63,7 +64,7 @@ export async function verifyWalletFromServer(db: Firestore, t: WalletVerifyTarge
   });
   const others = pendingDemand(pid, t.year, schedules, requests, t.excludeScheduleId, t.excludeRequestIds);
   const all = [...t.allocations, ...others];
-  const types = [...new Set(all.map(a => a.leaveType))].filter(lt => lt !== 'ADVANCE');
+  const types = [...new Set(all.map(a => a.leaveType))].filter(lt => lt !== 'ADVANCE' && usesFragmentPool(lt));
   if (types.length) {
     // 已核准、尚未月結的零碎時數也要預留額度（已入帳的半日已反映在存摺餘額）
     const settlements = (await byPerson(C.fractionalSettlements)).docs.map(d => d.data());

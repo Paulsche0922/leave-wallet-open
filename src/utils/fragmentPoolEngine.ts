@@ -1,4 +1,4 @@
-import { LEAVE_TYPE_KEYS } from '../constants/leaveTypes';
+import { usesFragmentPool, LEAVE_TYPE_KEYS } from '../constants/leaveTypes';
 import type { LeaveRecord, LeaveRequest, LeaveType } from '../types/models';
 import type { FractionalSettlement } from '../types/phase3Models';
 import { prevYearMonthOf } from './leaveQuotaEngine';
@@ -33,16 +33,16 @@ export function buildFragmentPool(opts: {
   const approved = new Map<LeaveType, number>();
   const pending = new Map<LeaveType, number>();
   for (const r of opts.records) {
-    if (r.personId !== opts.personId || r.status !== 'APPROVED' || !((r.fractionalHours ?? 0) > 0) || !inMonth(r.startAt)) continue;
+    if (r.personId !== opts.personId || r.status !== 'APPROVED' || !usesFragmentPool(r.leaveType) || !((r.fractionalHours ?? 0) > 0) || !inMonth(r.startAt)) continue;
     approved.set(r.leaveType, half((approved.get(r.leaveType) ?? 0) + r.fractionalHours!)); types.add(r.leaveType);
   }
   for (const q of opts.requests) {
-    if (q.personId !== opts.personId || !(q.fractionalHours > 0) || !inMonth(q.startAt)) continue;
+    if (q.personId !== opts.personId || !usesFragmentPool(q.leaveType) || !(q.fractionalHours > 0) || !inMonth(q.startAt)) continue;
     if (!['PENDING_HR', 'PENDING_COMMANDER', 'AWAITING_BATTALION'].includes(q.status)) continue;
     pending.set(q.leaveType, half((pending.get(q.leaveType) ?? 0) + q.fractionalHours)); types.add(q.leaveType);
   }
   const settleOf = (ym: string, t: LeaveType) => opts.settlements.find((s) => s.personId === opts.personId && s.yearMonth === ym && s.leaveType === t) ?? null;
-  for (const s of opts.settlements) if (s.personId === opts.personId && s.yearMonth === prev && s.carryOutHours > 0) types.add(s.leaveType);
+  for (const s of opts.settlements) if (s.personId === opts.personId && s.yearMonth === prev && s.carryOutHours > 0 && usesFragmentPool(s.leaveType)) types.add(s.leaveType);
   return [...types].map((t) => {
     const settled = settleOf(opts.yearMonth, t);
     const carryInHours = settled?.carryInHours ?? settleOf(prev, t)?.carryOutHours ?? 0;
@@ -69,7 +69,7 @@ export function projectUnsettledFragmentDays(opts: {
   const out: Partial<Record<LeaveType, number>> = {};
   const hoursBy = new Map<string, number>();
   for (const r of opts.records) {
-    if (r.personId !== opts.personId || r.status !== 'APPROVED' || !((r.fractionalHours ?? 0) > 0) || r.days > 0) continue;
+    if (r.personId !== opts.personId || r.status !== 'APPROVED' || !((r.fractionalHours ?? 0) > 0)) continue; // 公假也算進「已用」讓人看得到請了多少（不進池、不月結）；含 1 日＋超出小時的單（與月結一致）
     if (Number(r.startAt.slice(0, 4)) !== opts.year) continue;
     const k = `${r.startAt.slice(0, 7)}|${r.leaveType}`;
     hoursBy.set(k, half((hoursBy.get(k) ?? 0) + r.fractionalHours!));

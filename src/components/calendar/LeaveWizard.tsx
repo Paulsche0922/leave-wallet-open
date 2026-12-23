@@ -6,7 +6,7 @@ export interface LeaveWizardStep { key: string; label: string; title: string; co
 
 /** 錯誤訊息屬於哪一步：扣 0.5 日（扣抵提早假）在確認頁、事由／代理人在第 2 步，其餘（假別、額度、日期）在第 1 步 */
 export function stepOfBlocker(text: string, lastIndex: number): number {
-  if (/扣 ?0\.5 ?日|扣抵/.test(text)) return lastIndex;
+  if (/扣 ?0\.5 ?日|扣抵|整天不在營/.test(text)) return lastIndex;
   if (/事由|代理/.test(text)) return Math.min(1, lastIndex);
   return 0;
 }

@@ -2,7 +2,8 @@ import DepartmentPicker from './DepartmentPicker';
 import {
   INDIGENOUS_TRIBES, PROFILE_TRIBE_OPTIONS, RITUAL_PENDING_TRIBES, normalizeTribeName, ritualPendingText,
 } from '../../constants/indigenousTribes';
-import { RANKS, RESIDENCE_LABELS, rankTierOf } from '../../constants/leaveTypes';
+import { RESIDENCE_LABELS, rankTierOf } from '../../constants/leaveTypes';
+import RankPicker from './RankPicker';
 import type { PersonProfile } from '../../types/models';
 import { isValidYmd } from '../../utils/taipeiTime';
 import type { ReenlistAnswer } from '../../utils/reenlistEngine';
@@ -15,7 +16,7 @@ import type { LockableProfileKey } from '../../utils/rollcallRosterMatcher';
 /** 基本參數表單（自助填報、連長首位開通、管理端單筆代建檔與基本資料編輯共用） */
 export function emptyProfile(): PersonProfile {
   return {
-    name: '', rank: '上兵', rankTier: 'ENLISTED', serviceType: 'VOLUNTEER', department: '', gender: 'MALE',
+    name: '', rank: '', rankTier: 'ENLISTED', serviceType: 'VOLUNTEER', department: '', gender: 'MALE',
     isIndigenous: false, indigenousTribe: null, parentTribe: null, parentTribe2: null, spouseTribe: null,
     residenceZone: 'LOCAL_COUNTY', expectedDischargeDate: '', commissionDate: null, nightOutTier: 'PASS_ONLY',
   };
@@ -24,7 +25,7 @@ export function emptyProfile(): PersonProfile {
 export function validateProfile(p: PersonProfile): string[] {
   const e: string[] = [];
   if (!p.name.trim() || p.name.length > 20) e.push('姓名須 1～20 字');
-  if (!rankTierOf(p.rank)) e.push('階級無法辨識');
+  if (!rankTierOf(p.rank)) e.push(p.rank ? '階級無法辨識' : '請點選你的階級');
   if (!p.department.trim() || p.department.length > 20) e.push(p.department.trim() ? '排組須 1～20 字' : '請點選你的班組');
   if (p.isIndigenous) {
     if (!p.indigenousTribe?.trim()) {
@@ -62,11 +63,7 @@ export default function ProfileForm({ value: p, onChange, locked = [], indigenou
   return (
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
       <Field label="姓名"><Input value={p.name} maxLength={20} disabled={lk('name')} onChange={(e) => set('name', e.target.value)} /></Field>
-      <Field label="階級">
-        <Select value={p.rank} disabled={lk('rank')} onChange={(e) => onChange({ ...p, rank: e.target.value, rankTier: rankTierOf(e.target.value) ?? p.rankTier })}>
-          {RANKS.map((r) => <option key={r}>{r}</option>)}
-        </Select>
-      </Field>
+      <RankPicker value={p.rank} locked={lk('rank')} onChange={(rank, rankTier) => onChange({ ...p, rank, rankTier })} />
       <DepartmentPicker value={p.department} locked={lk('department')} onChange={(v) => set('department', v)} />
       <div className={`space-y-2 rounded-2xl p-3 ring-2 sm:col-span-2 ${serviceAnswered ? 'bg-stone-50 ring-stone-200' : 'bg-red-50 ring-red-400'}`} data-testid="service-choice">
         <div className="text-base font-black text-stone-900">你是義務役還是志願役？（必選）</div>

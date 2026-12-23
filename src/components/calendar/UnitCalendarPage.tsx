@@ -297,7 +297,7 @@ export default function UnitCalendarPage({ session, param, initialIntent = null,
             pickStart={pickStart} pickEnd={pickEnd} pickedDaysCount={pickedDaysCount}
             activeAction={activeAction} leaveMode={leaveMode} onPickLeaveMode={setLeaveMode}
             canScheduleWeek={canScheduleWeek} canScheduleStaybehind={canScheduleStaybehind} canProxy={canProxy}
-            savedScheduleDraftCount={savedScheduleDraftCount} onSelectAction={setActiveAction}
+            savedScheduleDraftCount={savedScheduleDraftCount} onSelectAction={setActiveAction} unitTasks={unitTasks.data}
             onJumpToWeek={jumpToWeekDetail} onClearSelection={() => { resetPickedDates(); setActiveAction(null); }}
             successText={dockToast} onSuccessShown={() => setDockToast(null)}
           >

@@ -1,6 +1,6 @@
 import DutyRollcallLinkCard from '../rollcall/DutyRollcallLinkCard'; import { isRollcallStaff } from '../rollcall/RollcallMasterRunner'; import { compareDepartment } from '../../utils/departmentOrder';
 import { useMemo, useState } from 'react';
-import { AlertTriangle, Clock, Eye, Palmtree } from 'lucide-react';
+import { Eye } from 'lucide-react';
 import type { PageProps } from '../../App';
 import { db, USE_EMULATOR } from '../../config/firebase';
 import { resolveRollcallConnectionMode } from '../../config/runtimeFeatures';
@@ -22,11 +22,10 @@ import { activeDutyRole, can } from '../../utils/rbacGuard';
 import {
   addDaysYmd, dowLabel, formatTaipeiDateTime, nowIsoTaipei, startOfWeekMonday, todayTaipei, weekDaysOf,
 } from '../../utils/taipeiTime';
-import { PunishmentTag } from '../calendar/StatusTag';
 import { isPermanentDuty } from '../../services/adminService';
-import { Badge, Card, Notice, Select } from '../ui';
+import { Badge, Card, Select } from '../ui';
 import { resolveBanProposerLabel } from '../../services/nightOutBanProposalService';
-import { DutyNightOutAndReportCards } from './DutyNightOutAndReportCards';
+import { DutyNightOutAndReportCards } from './DutyNightOutAndReportCards'; import HourlyOutList from './HourlyOutList'; import { isOutingSlot } from '../../utils/outing'; import DutyClockCard from './DutyClockCard'; import { useOfficialReasons } from '../../hooks/useOfficialReasons'; import { usePublicAway } from '../../hooks/useCalendarAndCalculator';
 import DutySwapNoticeCard from './DutySwapNoticeCard';
 import ActivityNoticesCard from '../hub/ActivityNoticesCard';
 import { filterUnreadActivity, markActivitySeen, readActivitySeen, useAllActivityNotices } from '../../services/activityNoticeService';
@@ -82,10 +81,13 @@ export default function DutyPage({ session, param }: PageProps) {
   );
   const rosterByPid = useMemo(() => new Map(activeRoster.map((r) => [r.personId, r])), [activeRoster]);
   const earlyReleases = useEarlyReleases();
+  const away = usePublicAway(true).data;
   const approvedSchedules = useMemo(() => schedules.data.filter((s) => s.status === 'APPROVED'), [schedules.data]);
+  const officialReasons = useOfficialReasons(isStaff, d !== null);
   const mergedSlots = useMemo(
-    () => mergeApprovedDutySlots(approvedSchedules, publicCalendar.data, activeRoster, earlyReleases),
-    [approvedSchedules, publicCalendar.data, activeRoster, earlyReleases],
+    () => mergeApprovedDutySlots(approvedSchedules, publicCalendar.data, activeRoster, earlyReleases, away)
+      .map((s) => ({ ...s, officialReason: officialReasons.get(s.id) ?? officialReasons.get(`WS_${s.id}`) })),
+    [approvedSchedules, publicCalendar.data, activeRoster, earlyReleases, away, officialReasons],
   );
 
   const snapshot = useMemo(
@@ -102,7 +104,7 @@ export default function DutyPage({ session, param }: PageProps) {
     const weekEnd = addDaysYmd(weekMon, 6);
     return new Set(
       mergedSlots
-        .filter((s) => s.mode === 'LEAVE' && s.leaveStartDate && s.leaveEndDate && s.leaveStartDate <= weekEnd && s.leaveEndDate >= weekMon)
+        .filter((s) => s.mode === 'LEAVE' && !isOutingSlot(s) && s.leaveStartDate && s.leaveEndDate && s.leaveStartDate <= weekEnd && s.leaveEndDate >= weekMon)
         .map((s) => s.personId),
     ).size;
   }, [mergedSlots, weekMon]);
@@ -129,7 +131,7 @@ export default function DutyPage({ session, param }: PageProps) {
   const showRollcall = d !== null || isStaff;
   const tabs = [
     { id: 'overview' as const, icon: '📊', label: '總覽' },
-    { id: 'clock' as const, icon: '🚪', label: '放收假', count: snapshot.totalDepartingCount + snapshot.totalReturningCount - snapshot.checkedReturnCount, alert: snapshot.cancelEarlyDepartCount > 0 },
+    { id: 'clock' as const, icon: '🚪', label: '放收假', count: snapshot.totalDepartingCount + snapshot.totalReturningCount - snapshot.checkedReturnCount + snapshot.outings.filter((o) => !o.checked).length, alert: snapshot.cancelEarlyDepartCount > 0 },
     { id: 'nightout' as const, icon: '🌙', label: '外散宿', count: snapshot.nightPasses.length + snapshot.nightStays.length + snapshot.dutyNightOutBans.length },
     { id: 'report' as const, icon: '📋', label: '回報' },
     ...(showRollcall ? [{ id: 'rollcall' as const, icon: '🔗', label: '點名簿' }] : []),
@@ -168,7 +170,7 @@ export default function DutyPage({ session, param }: PageProps) {
           <div className="rounded-xl bg-emerald-50 p-2.5 ring-1 ring-emerald-200/80">
             <div className="text-[11px] font-bold text-emerald-900">① 放假離營／當日休假</div>
             <div className="mt-0.5 text-lg font-black text-emerald-800">
-              放 {snapshot.totalDepartingCount} 人・休 {m?.onLeaveTotal ?? 0} 人
+              放 {snapshot.totalDepartingCount} 人・休 {(m?.onLeaveTotal ?? 0) - snapshot.outings.filter((o) => !o.hourly).length} 人
             </div>
             <div className="text-[11px] text-stone-600">
               {snapshot.cancelEarlyDepartCount > 0 ? `🟠 含 08:00 取消提早假 ${snapshot.cancelEarlyDepartCount} 人` : `本週排休 ${weekLeavePersonCount}/${activeRoster.length} 人`}
@@ -205,6 +207,7 @@ export default function DutyPage({ session, param }: PageProps) {
           </div>
         </div>
 
+        <HourlyOutList items={snapshot.outings.map((o) => ({ ...o, key: o.personId }))} className="mt-2.5" />
         <div className="mt-2.5 rounded-xl bg-stone-50 px-3 py-2 text-xs text-stone-700 ring-1 ring-stone-200/80" data-testid="duty-rollcall-alignment">
           <div className="flex flex-wrap items-center justify-between gap-1 font-bold text-stone-900">
             <span>點名簿同步對齊（rollcall_leave_sync）</span>
@@ -230,101 +233,7 @@ export default function DutyPage({ session, param }: PageProps) {
       </Card>
       </>}
 
-      {tab === 'clock' && <Card title={<span className="flex items-center gap-1.5"><Clock size={17} />{focusDate} 放假／收假分梯名單與現場清點</span>}>
-        {checkErr && <div className="mb-2"><Notice tone="red">{checkErr}</Notice></div>}
-        <div className="space-y-3 text-xs" data-testid="duty-clock-batches">
-          <div>
-            <div className="mb-1 flex items-center justify-between font-black text-emerald-900">
-              <span><Palmtree size={13} className="mr-1 inline" />今日放假離營分梯（{snapshot.totalDepartingCount} 人）</span>
-              {snapshot.cancelEarlyDepartCount > 0 && (
-                <Badge tone="amber"><AlertTriangle size={11} className="mr-0.5 inline" />08:00 取消提早假 {snapshot.cancelEarlyDepartCount} 人</Badge>
-              )}
-            </div>
-            {snapshot.departBatches.length === 0 ? (
-              <p className="text-stone-500">當日無放假離營梯次。</p>
-            ) : (
-              <div className="space-y-1.5">
-                {snapshot.departBatches.map((g) => {
-                  const has0800 = g.clock === '08:00' || g.items.some((i) => i.is0800Warning);
-                  return (
-                    <div key={g.clock} className={`rounded-xl p-2 ring-1 ${has0800 ? 'bg-amber-50 ring-amber-300' : 'bg-emerald-50/70 ring-emerald-200'}`}>
-                      <div className="flex items-center justify-between font-bold">
-                        <span className={has0800 ? 'text-amber-950' : 'text-emerald-950'}>
-                          {g.clock} 放假梯次 {has0800 ? '（取消提早假管制・前一晚／早點名在營）' : ''}
-                        </span>
-                        <Badge tone={has0800 ? 'amber' : 'green'}>{g.items.length} 人</Badge>
-                      </div>
-                      <div className="mt-1.5 flex flex-wrap gap-1">
-                        {g.items.map((it) => (
-                          <span key={it.personId} className="inline-flex items-center gap-1 rounded-lg bg-white px-2 py-1 font-bold text-stone-800 ring-1 ring-stone-200">
-                            {it.personDisplayName}（{it.department}）
-                            {it.is0800Warning && <PunishmentTag type="CANCEL_EARLY_LEAVE" />}
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-            {snapshot.allDayAway.length > 0 && (
-              <div className="mt-2 rounded-xl bg-stone-50 p-2 text-[11px] text-stone-700 ring-1 ring-stone-200">
-                <b>跨日休假離營中（{snapshot.allDayAway.length} 人）：</b>
-                {snapshot.allDayAway.map((a) => `${a.personDisplayName}（${a.department}）`).join('、')}
-              </div>
-            )}
-          </div>
-
-          <div className="border-t border-stone-100 pt-2.5">
-            <div className="mb-1 flex items-center justify-between font-black text-sky-900">
-              <span>今日收假返營分梯與現場清點（{snapshot.totalReturningCount} 人）</span>
-              <Badge tone={snapshot.checkedReturnCount === snapshot.totalReturningCount && snapshot.totalReturningCount > 0 ? 'green' : 'blue'}>
-                已清點 {snapshot.checkedReturnCount}/{snapshot.totalReturningCount}
-              </Badge>
-            </div>
-            {snapshot.returnBatches.length === 0 ? (
-              <p className="text-stone-500">當日無收假返營梯次（可由上方日期切換至收假日預覽或清點）。</p>
-            ) : (
-              <div className="space-y-2">
-                {snapshot.returnBatches.map((g) => (
-                  <div key={g.clock} className="rounded-xl bg-sky-50/70 p-2 ring-1 ring-sky-200">
-                    <div className="flex items-center justify-between font-bold text-sky-950">
-                      <span>{g.clock} 收假梯次</span>
-                      <Badge tone="blue">{g.items.filter((x) => x.checked).length}/{g.items.length} 已返營</Badge>
-                    </div>
-                    <div className="mt-1.5 space-y-1">
-                      {g.items.map((it) => (
-                        <label
-                          key={it.personId}
-                          className={`flex min-h-[44px] cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 ring-1 transition ${
-                            it.checked ? 'bg-emerald-50 text-emerald-950 ring-emerald-300' : 'bg-white text-stone-900 ring-sky-200'
-                          }`}
-                        >
-                          <span className="flex items-center gap-2">
-                            <input
-                              type="checkbox"
-                              className="h-5 w-5 accent-emerald-700"
-                              data-testid={`duty-checkoff-${it.personId}`}
-                              checked={it.checked}
-                              disabled={!canCheckoff}
-                              onChange={(e) => handleToggleReturn(it, g.clock, e.target.checked)}
-                            />
-                            <span>
-                              <b className="text-xs">{it.personDisplayName}</b>
-                              <span className="ml-1 text-[11px] text-stone-500">・{it.department}（{it.spanText}）</span>
-                            </span>
-                          </span>
-                          <Badge tone={it.checked ? 'green' : 'stone'}>{it.checked ? '✓ 已返營' : '待清點'}</Badge>
-                        </label>
-                      ))}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
-      </Card>}
+      {tab === 'clock' && <DutyClockCard focusDate={focusDate} snapshot={snapshot} canCheckoff={canCheckoff} checkErr={checkErr} onToggle={handleToggleReturn} />}
 
       {(tab === 'nightout' || tab === 'report') && <DutyNightOutAndReportCards
         show={tab}

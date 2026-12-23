@@ -1,3 +1,4 @@
+import { HOURLY_AWAY_LABEL, isHourlyAway } from './hourlyAway';
 import type { PublicCalendarEntry, WeeklyScheduleEntry, YMD } from '../types/models'; import { compareDepartment } from './departmentOrder';
 import { addDaysYmd, daysBetween, formatShortIso } from './taipeiTime';
 
@@ -84,11 +85,11 @@ export function groupDayClockBatches(
     const depClock = e.startAt.slice(11, 16);
     const retDate = e.endAt.slice(0, 10);
     const retClock = e.endAt.slice(11, 16);
-    const batchLabel = e.batchLabel ?? '核定休假';
+    const batchLabel = isHourlyAway(e) ? HOURLY_AWAY_LABEL : e.batchLabel ?? '核定休假';
     const spanText = `${formatShortIso(e.startAt)} ～ ${formatShortIso(e.endAt)}`;
-    const is0800 = 'cancelEarlyLeaveApplied' in e
+    const is0800 = !isHourlyAway(e) && ('cancelEarlyLeaveApplied' in e
       ? Boolean(e.cancelEarlyLeaveApplied && !e.restoreEarlyLeave)
-      : depClock === '08:00';
+      : depClock === '08:00');
 
     if (depDate === targetDate) {
       const list = depMap.get(depClock) ?? [];

@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
-import {
-  addDoc, collection, limit, onSnapshot, orderBy, query, serverTimestamp, where, type Firestore, type Timestamp,
-} from 'firebase/firestore';
+import { addDoc, collection, limit, orderBy, query, serverTimestamp, where, type Firestore, type Timestamp } from 'firebase/firestore';
+import { onSnapshot } from './syncedSnapshot';
 import { db } from '../config/firebase';
 import { C } from './collections';
 
@@ -81,7 +80,7 @@ export function filterUnreadActivity(list: readonly ActivityNotice[], uid: strin
 
 /** 異動通知只列近 3 日（剛寫入、時間戳尚未回填的照列），避免訊息太長 */
 export const NOTICE_WINDOW_DAYS = 3;
-const withinNoticeWindow = (x: ActivityNotice) => x.atMs === 0 || x.atMs >= Date.now() - NOTICE_WINDOW_DAYS * 86400000;
+const withinNoticeWindow = (x: ActivityNotice, days = NOTICE_WINDOW_DAYS) => x.atMs === 0 || x.atMs >= Date.now() - days * 86400000;
 
 function parse(id: string, d: Record<string, unknown>): ActivityNotice | null {
   if (!CATEGORIES.has(d.category as ActivityCategory) || typeof d.personId !== 'string') return null;
@@ -114,14 +113,14 @@ export function useAllActivityNotices(enabled: boolean): ActivityNotice[] {
 }
 
 /** 使用者本人：只讀自己的異動通知 */
-export function usePersonActivityNotices(personId: string | null): ActivityNotice[] {
+export function usePersonActivityNotices(personId: string | null, days = NOTICE_WINDOW_DAYS): ActivityNotice[] {
   const [data, setData] = useState<ActivityNotice[]>([]);
   useEffect(() => {
     if (!personId) { setData([]); return; }
     const q = query(collection(db, C.activityNotices), where('personId', '==', personId));
     return onSnapshot(q, (snap) => {
-      setData(snap.docs.map((d) => parse(d.id, d.data())).filter((x): x is ActivityNotice => x !== null && withinNoticeWindow(x)));
+      setData(snap.docs.map((d) => parse(d.id, d.data())).filter((x): x is ActivityNotice => x !== null && withinNoticeWindow(x, days)));
     }, () => setData([]));
-  }, [personId]);
+  }, [personId, days]);
   return data;
 }

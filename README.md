@@ -39,6 +39,15 @@ node scripts/e2e-mobile.mjs   # 手機視窗（390×844）端對端實測 + Fire
 - 跨專案規則測試：把 `ROLLCALL_RULES` 設成點名簿的 `firestore.rules` 路徑後執行 `npm run test:rules`；沒設定會略過。
 - 班組清單在 `src/utils/departmentOrder.ts`，改成自己單位的名稱時，`firestore.rules` 的 `selfUpdateIdentity` 要一起改。
 
+## 近期更新
+
+- **返營回報**：首頁大按鈕，快遲到與逾時提醒；洽公、休假、外散宿分開統計，可一鍵複製簡訊。
+- **通知公告**：最近 14 天的個人通知與全連公告；提早放假有慶祝彈窗。
+- **手機通知（選用）**：網頁端已完成（`public/sw.js`、`lw_push_subs` 規則）。發送端不在這個 repo，沒設定 `VITE_PUSH_PUBLIC_KEY` 就不會出現。
+- **休假、洽公名冊與每日假況**：洽公可選地點；只出去幾小時的不算整天休假。
+- **簽核與勤務**：一人一列名單、勤務禁止可分組與設定期間、處分可多選人員一次下達。
+- **省讀取量**：手機會快取已讀資料，登出時清除。
+
 ## 測試帳號（僅本機模擬器）
 
 密碼一律為：`LeaveDemo#2027`

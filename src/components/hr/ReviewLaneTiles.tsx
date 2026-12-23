@@ -1,12 +1,11 @@
-import { ArrowLeftRight, CalendarCheck2, ClipboardCheck, ClipboardPen, FileClock, History, Stamp } from 'lucide-react';
+import { ArrowLeftRight, ClipboardCheck, ClipboardPen, FileClock, History, Stamp } from 'lucide-react';
 import type { ReactNode } from 'react';
 
-export type ReviewLane = 'initial' | 'final' | 'requests' | 'swaps' | 'seniority' | 'backfill' | 'synced';
+export type ReviewLane = 'initial' | 'final' | 'swaps' | 'seniority' | 'backfill' | 'synced';
 
 const META: Record<ReviewLane, { label: string; desc: string; icon: ReactNode }> = {
-  initial: { label: '初審／直批', desc: '週表初審、連長直批', icon: <ClipboardCheck size={22} /> },
-  final: { label: '待複審', desc: '已過初審待准假', icon: <Stamp size={22} /> },
-  requests: { label: '請假／結訓假', desc: '個人請假單', icon: <CalendarCheck2 size={22} /> },
+  initial: { label: '待初審／直批', desc: '假參還沒看過的單子', icon: <ClipboardCheck size={22} /> },
+  final: { label: '待複審', desc: '假參看過了・等連長准假', icon: <Stamp size={22} /> },
   swaps: { label: '換班／換假', desc: '同袍互換', icon: <ArrowLeftRight size={22} /> },
   seniority: { label: '年資修正', desc: '慰假年資申請', icon: <FileClock size={22} /> },
   backfill: { label: '補登已休假', desc: '假參補登送核', icon: <ClipboardPen size={22} /> },

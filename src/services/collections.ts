@@ -14,6 +14,7 @@ export const C = {
   leaveRecords: 'lw_leave_records',
   weeklySchedules: 'lw_weekly_schedules',
   publicCalendar: 'lw_public_calendar',
+  publicAway: 'lw_public_away',
   unitTasks: 'lw_unit_tasks',
   absenceRecords: 'lw_absence_records',
   absenceRequests: 'lw_absence_requests',
@@ -41,5 +42,6 @@ export const C = {
   earlyRelease: 'lw_early_release',
   advanceOffsets: 'lw_advance_offsets',
   honorPools: 'lw_honor_pools',
+  pushSubs: 'lw_push_subs',
   rollcallSync: 'rollcall_leave_sync',
 } as const;

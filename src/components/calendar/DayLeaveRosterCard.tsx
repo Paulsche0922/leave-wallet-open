@@ -1,3 +1,4 @@
+import { isOfficialOn, outingsOn } from '../../utils/outing'; import { usePublicAway } from '../../hooks/useCalendarAndCalculator'; import HourlyOutList from '../duty/HourlyOutList';
 import { useMemo } from 'react'; import { compareDepartment } from '../../utils/departmentOrder';
 import { Palmtree, Shield, Users } from 'lucide-react';
 import type { PublicCalendarEntry, PublicRosterEntry, WeeklyScheduleEntry, YMD } from '../../types/models';
@@ -27,10 +28,11 @@ function timeSpan(s: MergedDutySlot): string {
 
 /** 月曆點某一天：連長、管理者、假參、值星看到當天誰休假、誰留守（只顯示已核定；幹部另見審核中） */
 export default function DayLeaveRosterCard({ date, activeRoster, schedules, publicEntries, showPending }: DayLeaveRosterCardProps) {
-  const { onLeave, staying, pending } = useMemo(() => {
+  const away = usePublicAway(true).data;
+  const { onLeave, staying, pending, out } = useMemo(() => {
     const active = activeRoster.filter((r) => r.employmentStatus === 'ACTIVE');
-    const merged = mergeApprovedDutySlots(schedules.filter((s) => s.status === 'APPROVED'), publicEntries, active);
-    const leave = merged.filter((s) => s.mode === 'LEAVE' && isPersonOnLeaveOnDate(s, date)).sort(byName);
+    const merged = mergeApprovedDutySlots(schedules.filter((s) => s.status === 'APPROVED'), publicEntries, active, [], away);
+    const leave = merged.filter((s) => s.mode === 'LEAVE' && isPersonOnLeaveOnDate(s, date) && !isOfficialOn(s, date)).sort(byName);
     const stay = merged.filter((s) => s.mode === 'STAYBEHIND' && s.staybehindDates.includes(date)).sort(byName);
     const rosterByPid = new Map(active.map((r) => [r.personId, r]));
     const pend = showPending
@@ -39,8 +41,9 @@ export default function DayLeaveRosterCard({ date, activeRoster, schedules, publ
         .map((s) => rosterByPid.get(s.personId)!)
         .sort(byName)
       : [];
-    return { onLeave: leave, staying: stay, pending: pend };
-  }, [date, activeRoster, schedules, publicEntries, showPending]);
+    const hourly = outingsOn(date, merged, new Set(rosterByPid.keys())).map((o) => ({ ...o, key: o.personId }));
+    return { onLeave: leave, staying: stay, pending: pend, out: hourly };
+  }, [date, activeRoster, schedules, publicEntries, showPending, away]);
 
   return (
     <Card
@@ -64,6 +67,7 @@ export default function DayLeaveRosterCard({ date, activeRoster, schedules, publ
             </ul>
           )}
         </section>
+        <HourlyOutList items={out} />
         {staying.length > 0 && (
           <section>
             <h3 className="mb-1 flex items-center gap-1 text-sm font-black text-stone-800"><Shield size={15} />留守（{staying.length} 人）</h3>

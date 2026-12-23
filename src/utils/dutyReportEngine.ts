@@ -8,6 +8,8 @@ import type {
 import {
   computeDailyManningRange, intervalsOverlap, isPersonOnLeaveOnDate, type DailyTierManning,
 } from './manningCalculator';
+import { hourlyClock, hourlyOn, isHourlyAway } from './hourlyAway';
+import { isOfficialOn, isOutingSlot, outingsOn, withOfficial, type OutingItem } from './outing';
 import type { DutyNightOutBan } from './nightOutEligibilityEngine';
 import { groupDayClockBatches, type ClockBatchGroup } from './publicCalendarProjection';
 import { addDaysYmd, dowLabel, formatShortIso, startOfWeekMonday, weekDaysOf } from './taipeiTime';
@@ -15,8 +17,7 @@ import { addDaysYmd, dowLabel, formatShortIso, startOfWeekMonday, weekDaysOf } f
 /**
  * Phase 4：值星官／值星班長純檢視動態統計、點名簿對齊與一鍵回報文字引擎。
  * - 應到／休假／外散／外宿／在營實到分母一律取自當下 ACTIVE 動態現員（不寫死人數上限）。
- * - 整合週／月排表與第三階段核准之平日請假投影（LR_*），並維持隱私遮罩。
- */
+ * - 整合週／月排表與第三階段核准之平日請假投影（LR_*），並維持隱私遮罩。 */
 export interface MergedDutySlot {
   id: string;
   weekStart: YMD;
@@ -38,6 +39,8 @@ export interface MergedDutySlot {
   restoreEarlyLeave: WeeklyScheduleEntry['restoreEarlyLeave'];
   dutyDeputyId: string | null;
   status: 'APPROVED';
+  officialDates?: YMD[];
+  officialOnly?: boolean; officialReason?: string;
 }
 
 export interface DutyReturnBatchItem {
@@ -80,6 +83,8 @@ export interface DutyDaySnapshot {
   totalReturningCount: number;
   checkedReturnCount: number;
   allDayAway: { personId: string; personDisplayName: string; department: string; batchLabel: string; spanText: string }[];
+  /** 今天洽公／外出（不列入放假名單） */
+  outings: (OutingItem & { checked: boolean })[];
   nightPasses: LeaveRecord[];
   nightStays: LeaveRecord[];
   dutyNightOutBans: DutyNightOutBan[];
@@ -91,8 +96,10 @@ export interface DutyDaySnapshot {
 export interface WeeklyPersonOverviewRow {
   person: PublicRosterEntry;
   dayCells: { date: YMD; state: 'LEAVE' | 'STAYBEHIND' | 'IN_CAMP'; shortTag: string }[];
-  leaveSpans: { id: string; spanText: string; batchLabel: string; is0800Warning: boolean; deputyName: string | null }[];
+  leaveSpans: { id: string; spanText: string; batchLabel: string; is0800Warning: boolean; deputyName: string | null; reason?: string }[];
   stayReasons: string[];
+  /** 本週只出去幾小時（會回營）的日期與鐘點 */
+  hourly: { date: YMD; clock: string; official: boolean; reason?: string }[];
 }
 
 /** 合併已核定週／月排表與公開行事曆已公告之平日請假（LR_*），並過濾至當下 ACTIVE 現員 */
@@ -101,11 +108,11 @@ export function mergeApprovedDutySlots(
   publicCalendarEntries: readonly PublicCalendarEntry[],
   activeRoster: readonly PublicRosterEntry[],
   earlyReleases: readonly EarlyRelease[] = [],
+  away: readonly { id: string; officialDates: YMD[]; leaveDays: number }[] = [],
 ): MergedDutySlot[] {
   const rel = (iso: string | null) => (applyEarlyRelease(iso, earlyReleases) ?? null) as string | null; // 連長核定全連提早放假
   const activeMap = new Map(activeRoster.filter((r) => r.employmentStatus === 'ACTIVE').map((r) => [r.personId, r]));
   const byId = new Map<string, MergedDutySlot>();
-
   for (const s of approvedSchedules) {
     if (s.status !== 'APPROVED') continue;
     const person = activeMap.get(s.personId);
@@ -136,11 +143,12 @@ export function mergeApprovedDutySlots(
       mode: pub.mode, batchLabel: pub.batchLabel || '請假核定',
       leaveStartDate: pub.leaveStartDate, leaveEndDate: pub.leaveEndDate, scheduledDays: pub.scheduledDays,
       startAt: rel(pub.startAt), endAt: pub.endAt, staybehindDates: pub.staybehindDates ?? [],
-      staybehindReason: '', confinementApplied: false, cancelEarlyLeaveApplied: is0800,
+      staybehindReason: '', confinementApplied: false, cancelEarlyLeaveApplied: is0800 && !isHourlyAway(pub),
       restoreEarlyLeave: null, dutyDeputyId: null, status: 'APPROVED',
     });
   }
-  return [...byId.values()];
+  const awayById = new Map(away.map((a) => [a.id, a])); // LR_假單＝行事曆代號；週排休＝WS_＋排表代號
+  return [...byId.values()].map((slot) => withOfficial(slot, awayById.get(slot.id) ?? awayById.get(`WS_${slot.id}`)));
 }
 
 /** 計算值星單日四格看板、收假清點進度、留守編組與點名簿同步對齊快照 */
@@ -163,7 +171,8 @@ export function buildDutyDaySnapshot(opts: {
     rangeStart: opts.focusDate, rangeEnd: opts.focusDate, activeRoster: active, slots: opts.mergedSlots, rules: opts.rules,
   });
 
-  const rawBatches = groupDayClockBatches(opts.focusDate, opts.mergedSlots);
+  const rawBatches = groupDayClockBatches(opts.focusDate, opts.mergedSlots.filter((s) => !isOutingSlot(s)));
+  const outings = outingsOn(opts.focusDate, opts.mergedSlots, activeSet).map((o) => ({ ...o, checked: Boolean(opts.checkoffs.get(`${opts.focusDate}_${o.personId}`)?.checked) }));
   let totalDepartingCount = 0;
   let cancelEarlyDepartCount = 0;
   for (const g of rawBatches.departBatches) {
@@ -239,7 +248,7 @@ export function buildDutyDaySnapshot(opts: {
   return {
     focusDate: opts.focusDate, manning, departBatches: rawBatches.departBatches,
     cancelEarlyDepartCount, totalDepartingCount, returnBatches, totalReturningCount, checkedReturnCount,
-    allDayAway: rawBatches.allDayAway, nightPasses, nightStays, dutyNightOutBans, inCampGroups, inCampList,
+    allDayAway: rawBatches.allDayAway, outings, nightPasses, nightStays, dutyNightOutBans, inCampGroups, inCampList,
     rollcallAlignment: {
       activeLeaveSyncCount, activeNightPassSyncCount, activeNightStaySyncCount,
       amendedOrCancelledNoticeCount: notices.length, notices,
@@ -284,20 +293,21 @@ export function buildDutyWeeklyMatrix(opts: {
       const sb = mySlots.find((s) => s.mode === 'STAYBEHIND' && s.staybehindDates.includes(dt));
       if (sb) return { date: dt, state: 'STAYBEHIND' as const, shortTag: '留' };
       const lv = mySlots.find((s) => isPersonOnLeaveOnDate(s, dt));
-      if (lv) return { date: dt, state: 'LEAVE' as const, shortTag: lv.cancelEarlyLeaveApplied && dt === lv.leaveStartDate ? '08放' : '休' };
-      return { date: dt, state: 'IN_CAMP' as const, shortTag: '營' };
+      if (lv) return { date: dt, state: 'LEAVE' as const, shortTag: isOfficialOn(lv, dt) ? '公' : lv.cancelEarlyLeaveApplied && dt === lv.leaveStartDate ? '08放' : '休' };
+      return { date: dt, state: 'IN_CAMP' as const, shortTag: mySlots.some((s) => hourlyOn(s, dt)) ? '時' : '營' };
     });
-    const leaveSpans = mySlots.filter((s) => s.mode === 'LEAVE').map((s) => ({
-      id: s.id,
+    const hourly = mySlots.filter((s) => days.some((d) => hourlyOn(s, d))).map((s) => ({ date: s.leaveStartDate!, clock: hourlyClock(s), official: Boolean(s.officialDates?.length), reason: s.officialReason }));
+    const leaveSpans = mySlots.filter((s) => s.mode === 'LEAVE' && !isHourlyAway(s)).map((s) => ({
+      id: s.id, reason: s.officialReason,
       spanText: s.startAt && s.endAt ? `${formatShortIso(s.startAt)}～${formatShortIso(s.endAt)}` : `${s.leaveStartDate}～${s.leaveEndDate}`,
-      batchLabel: s.batchLabel, is0800Warning: s.cancelEarlyLeaveApplied,
+      batchLabel: s.officialOnly ? '洽公' : s.batchLabel, is0800Warning: s.cancelEarlyLeaveApplied,
       deputyName: s.dutyDeputyId ? (nameByPid.get(s.dutyDeputyId) ?? null) : null,
     }));
     const stayReasons = [...new Set(mySlots.filter((s) => s.mode === 'STAYBEHIND').map((s) => s.staybehindReason || '假日留守'))];
 
     if (stFilter === 'HAS_LEAVE' && leaveSpans.length === 0) continue;
     if (stFilter === 'STAYBEHIND' && stayReasons.length === 0) continue;
-    rows.push({ person, dayCells, leaveSpans, stayReasons });
+    rows.push({ person, dayCells, leaveSpans, stayReasons, hourly });
   }
   return rows;
 }

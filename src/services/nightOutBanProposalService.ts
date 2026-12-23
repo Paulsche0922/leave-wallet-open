@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
-import {
-  collection, doc, onSnapshot, query, serverTimestamp, where, writeBatch, type Firestore, type Timestamp,
-} from 'firebase/firestore';
+import { collection, doc, query, serverTimestamp, where, writeBatch, type Firestore, type Timestamp } from 'firebase/firestore';
+import { onSnapshot } from './syncedSnapshot';
 import { db } from '../config/firebase';
 import type { YMD } from '../types/models';
 import { buildPunishment } from '../utils/punishmentEngine';

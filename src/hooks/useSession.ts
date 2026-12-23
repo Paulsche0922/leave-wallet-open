@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import { collection, doc, onSnapshot, type Unsubscribe } from 'firebase/firestore';
+import { collection, doc, type Unsubscribe } from 'firebase/firestore';
+import { onSnapshot } from '../services/syncedSnapshot';
 import { auth, db } from '../config/firebase';
 import { C } from '../services/collections';
 import type { Account, DutyRoster, Personnel, SixTierRole, SystemConfig } from '../types/models';
-import { effectiveRoles } from '../utils/rbacGuard';
+import { dutyForAccount, effectiveRoles } from '../utils/rbacGuard';
 import { ruleMapFromDocs, type RuleStatusMap } from '../constants/leaveRulesHelp';
 
 export type SessionStatus = 'loading' | 'signedOut' | 'needsActivation' | 'disabled' | 'ready';
@@ -35,7 +36,7 @@ export function useSession(): Session {
       let lastAccountKey: string | undefined;
       if (!user) return setS({ ...initial, status: 'signedOut' });
       setS({ ...initial, user });
-      subs.push(onSnapshot(doc(db, C.accounts, user.uid), { includeMetadataChanges: true }, (snap) => {
+      subs.push(onSnapshot(doc(db, C.accounts, user.uid), (snap) => {
         if (snap.metadata.hasPendingWrites) return;
         const key = JSON.stringify(snap.exists() ? snap.data() : null);
         if (key === lastAccountKey) return;
@@ -49,7 +50,10 @@ export function useSession(): Session {
         let duty: DutyRoster | null = null;
         let rules: RuleStatusMap = {};
         let config: SystemConfig = DEFAULT_CONFIG;
-        const emit = () => setS({ status: 'ready', user, account, person, duty, rules, config, roles: effectiveRoles(account, duty) });
+        const emit = () => {
+          const mine = dutyForAccount(duty, account.uid, account.personId);
+          setS({ status: 'ready', user, account, person, duty: mine, rules, config, roles: effectiveRoles(account, mine) });
+        };
         subs.push(onSnapshot(doc(db, C.personnel, account.personId), (p) => { person = p.exists() ? (p.data() as Personnel) : null; emit(); }));
         subs.push(onSnapshot(doc(db, C.duty, 'current'), (d) => {
           const v = d.data();

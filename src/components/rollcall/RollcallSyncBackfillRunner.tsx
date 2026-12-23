@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef } from 'react';
 import { db } from '../../config/firebase';
 import { usePersonnelList } from '../../hooks/useLedger';
 import { backfillRollcallSync } from '../../services/rollcallBackfillService';
+import { markRan, ranRecently } from '../../utils/recentRun';
 import { nowIsoTaipei } from '../../utils/taipeiTime';
 import { useEarlyReleases } from '../../services/earlyReleaseService';
 
@@ -22,10 +23,10 @@ export default function RollcallSyncBackfillRunner() {
   );
   const last = useRef<string | null>(null);
   useEffect(() => {
-    if (people.loading || !sig || sig === last.current) return;
+    if (people.loading || !sig || sig === last.current || ranRecently('backfill', sig, 6)) return;
     const t = setTimeout(() => {
       last.current = sig;
-      backfillRollcallSync(db, people.data, nowIsoTaipei()).catch(() => { last.current = null; });
+      backfillRollcallSync(db, people.data, nowIsoTaipei()).then(() => markRan('backfill', sig)).catch(() => { last.current = null; });
     }, 3000);
     return () => clearTimeout(t);
   }, [sig, people.loading, people.data]);

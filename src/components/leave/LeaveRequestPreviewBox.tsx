@@ -63,7 +63,9 @@ export default function LeaveRequestPreviewBox({
             預覽離收假時段：{formatShortIso(draft.startAt)} 放 ～ {formatShortIso(draft.endAt)} 收
           </div>
           <div className="mt-0.5 text-stone-600">
-            {draft.fractionalHours > 0
+            {draft.fractionalHours > 0 && draft.days > 0
+              ? `本次扣 ${draft.days} 日＋${draft.fractionalHours} 小時（8 小時算 1 日，多的 ${draft.fractionalHours} 小時進零碎池，月底滿 4.0h 進位扣 0.5 日）`
+              : draft.fractionalHours > 0
               ? `本次計入零碎假時池 ${draft.fractionalHours} 小時（當次 0 日，月底滿 4.0h 進位扣 0.5 日）`
               : `核計日數：${draft.days} 日｜連續離營總計：${draft.continuousAwayDays} 日（${draft.requiresBattalionApproval ? '≥ 7.0 日呈營長批示兩段鎖' : '≤ 6.5 日連長權責決行'}）`}
           </div>

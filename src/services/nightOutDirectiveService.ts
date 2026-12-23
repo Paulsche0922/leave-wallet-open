@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'; import { compareDepartment } from '../utils/departmentOrder';
-import { collection, doc, onSnapshot, query, serverTimestamp, setDoc, where, writeBatch, type Firestore } from 'firebase/firestore';
+import { collection, doc, query, serverTimestamp, setDoc, where, writeBatch, type Firestore } from 'firebase/firestore';
+import { onSnapshot } from './syncedSnapshot';
 import { db } from '../config/firebase';
 import type { YMD } from '../types/models';
 import { addDaysYmd, isValidYmd } from '../utils/taipeiTime';

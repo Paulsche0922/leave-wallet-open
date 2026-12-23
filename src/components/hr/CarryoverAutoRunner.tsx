@@ -58,7 +58,7 @@ function Inner({ uid, rules, fromYear, people, carryovers, onDone }: Props & { f
       });
       return !hasUnsettledYear({
         personId: i.person.personId, year: fromYear, schedules: schedules.data, requests: requests.data,
-        unsettledFragmentDays: Object.values(frag).reduce((a: number, n) => a + (n ?? 0), 0),
+        unsettledFragmentDays: Object.entries(frag).reduce((a: number, [t, n]) => a + (t === 'OFFICIAL' ? 0 : n ?? 0), 0),
       });
     });
     if (!ready.length) return;

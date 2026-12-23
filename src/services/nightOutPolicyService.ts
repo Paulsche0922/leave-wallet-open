@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'; import { compareDepartment } from '../utils/departmentOrder';
-import {
-  collection, doc, onSnapshot, query, serverTimestamp, setDoc, where, writeBatch, type Firestore,
-} from 'firebase/firestore';
+import { collection, doc, query, serverTimestamp, setDoc, where, writeBatch, type Firestore } from 'firebase/firestore';
+import { onSnapshot } from './syncedSnapshot';
 import { db } from '../config/firebase';
 import type { AccountRole, YMD } from '../types/models';
 import {
@@ -10,6 +9,7 @@ import {
   type NightOutBanLevel, type NightOutIdentityGroup,
 } from '../utils/nightOutEligibilityEngine';
 import { isValidYmd, todayTaipei } from '../utils/taipeiTime';
+import { rangeLabel } from '../utils/dutyRange';
 import { emitActivityNotice, fmtMd } from './activityNoticeService';
 import { C } from './collections';
 
@@ -158,23 +158,40 @@ const cleanDutyReason = (s: string, required: boolean) => {
   return r;
 };
 
+/** 要設定的人；帶 dates 就是一段期間（不帶＝只有 opts.date 那天） */
+type BanPerson = { personId: string; personDisplayName: string; department: string; dates?: readonly YMD[] };
+const perDay = (people: readonly BanPerson[], date: YMD) => people.flatMap((p) => (p.dates ?? [date]).map((d) => ({ p, d })));
+
+/** 訂閱某天（含）以後的全部勤務禁止紀錄：期間設定與整段解除用 */
+export function useDutyBansFrom(fromDate: YMD, enabled: boolean): DutyNightOutBan[] {
+  const [list, setList] = useState<DutyNightOutBan[]>([]);
+  useEffect(() => {
+    if (!enabled || !isValidYmd(fromDate)) { setList([]); return; }
+    return onSnapshot(query(collection(db, C.dutyNightOutBans), where('date', '>=', fromDate)), (snap) => {
+      setList(snap.docs.map((d) => parseDutyBanDoc(d.id, d.data() as Record<string, unknown>)).filter((x): x is DutyNightOutBan => x !== null));
+    }, () => setList([]));
+  }, [fromDate, enabled]);
+  return list;
+}
+
 /** 連長直接設定或解除當日勤務禁止（即時生效，並通知使用者、假參、值星） */
 export async function saveDutyNightOutBans(
   firestore: Firestore,
   opts: {
     date: YMD; active: boolean; dutyReason: string;
     setterLabel: DutyNightOutSetterLabel | null; setterName: string; actorUid: string;
-    people: readonly { personId: string; personDisplayName: string; department: string }[];
+    people: readonly BanPerson[];
   },
 ): Promise<number> {
   if (opts.setterLabel !== '連長') throw new Error('直接設定或解除外散宿管制僅限連長；值星與假參請送出申請由連長核定');
   if (!isValidYmd(opts.date)) throw new Error('日期格式錯誤');
   const reason = cleanDutyReason(opts.dutyReason, opts.active);
-  for (let i = 0; i < opts.people.length; i += 400) {
+  const rows = perDay(opts.people, opts.date);
+  for (let i = 0; i < rows.length; i += 400) {
     const b = writeBatch(firestore);
-    for (const p of opts.people.slice(i, i + 400)) {
-      b.set(doc(firestore, C.dutyNightOutBans, dutyNightOutBanId(opts.date, p.personId)), {
-        date: opts.date, personId: p.personId, personDisplayName: p.personDisplayName,
+    for (const { p, d } of rows.slice(i, i + 400)) {
+      b.set(doc(firestore, C.dutyNightOutBans, dutyNightOutBanId(d, p.personId)), {
+        date: d, personId: p.personId, personDisplayName: p.personDisplayName,
         department: p.department || '連部', active: opts.active, dutyReason: reason,
         setByRoleLabel: '連長', setByName: opts.setterName,
         pendingAction: null, pendingReason: '', pendingByLabel: '', pendingByName: '', pendingByUid: null,
@@ -183,8 +200,8 @@ export async function saveDutyNightOutBans(
     }
     await b.commit();
   }
-  const md = fmtMd(opts.date);
   for (const p of opts.people) {
+    const md = p.dates ? rangeLabel(p.dates) : fmtMd(opts.date);
     await emitActivityNotice(firestore, {
       personId: p.personId, personDisplayName: p.personDisplayName, category: 'APPROVE',
       title: opts.active ? `外散宿管制已由連長設定（${md}）` : `外散宿管制已由連長解除（${md}）`,
@@ -201,19 +218,21 @@ export async function requestDutyNightOutBans(
   opts: {
     date: YMD; action: 'BAN' | 'RELEASE'; reason: string;
     setterLabel: DutyNightOutSetterLabel | null; setterName: string; actorUid: string;
-    people: readonly { personId: string; personDisplayName: string; department: string }[];
+    people: readonly BanPerson[];
     existingByPerson: ReadonlyMap<string, DutyNightOutBan>;
   },
 ): Promise<number> {
   if (!opts.setterLabel || opts.setterLabel === '連長') throw new Error('僅值星官／值星班長／假參使用申請流程');
   if (!isValidYmd(opts.date)) throw new Error('日期格式錯誤');
   const reason = cleanDutyReason(opts.reason, opts.action === 'BAN');
-  for (let i = 0; i < opts.people.length; i += 400) {
+  const rows = perDay(opts.people, opts.date);
+  for (let i = 0; i < rows.length; i += 400) {
     const b = writeBatch(firestore);
-    for (const p of opts.people.slice(i, i + 400)) {
-      const ex = opts.existingByPerson.get(p.personId);
-      b.set(doc(firestore, C.dutyNightOutBans, dutyNightOutBanId(opts.date, p.personId)), {
-        date: opts.date, personId: p.personId, personDisplayName: p.personDisplayName,
+    for (const { p, d } of rows.slice(i, i + 400)) {
+      // 期間申請時 existingByPerson 另以「日期_人員」為鍵帶入各天現況
+      const ex = opts.existingByPerson.get(dutyNightOutBanId(d, p.personId)) ?? (d === opts.date ? opts.existingByPerson.get(p.personId) : undefined);
+      b.set(doc(firestore, C.dutyNightOutBans, dutyNightOutBanId(d, p.personId)), {
+        date: d, personId: p.personId, personDisplayName: p.personDisplayName,
         department: p.department || ex?.department || '連部',
         active: ex?.active === true,
         dutyReason: ex?.active ? ex.dutyReason : (ex?.dutyReason ?? ''),
@@ -226,8 +245,8 @@ export async function requestDutyNightOutBans(
     }
     await b.commit();
   }
-  const md = fmtMd(opts.date);
   for (const p of opts.people) {
+    const md = p.dates ? rangeLabel(p.dates) : fmtMd(opts.date);
     await emitActivityNotice(firestore, {
       personId: p.personId, personDisplayName: p.personDisplayName, category: 'CHANGE',
       title: opts.action === 'BAN' ? `申請禁止外散宿（${md}，待連長核定）` : `申請解除外散宿管制（${md}，待連長核定）`,
@@ -275,8 +294,14 @@ export async function decideDutyNightOutRequests(
     await b.commit();
   }
   const rejectNote = (opts.note ?? '').trim();
+  const notices = new Map<string, DutyNightOutBan[]>();
   for (const it of targets) {
-    const md = fmtMd(it.date);
+    const k = `${it.personId}|${it.pendingAction}|${it.pendingReason || it.dutyReason}`;
+    notices.set(k, [...(notices.get(k) ?? []), it]);
+  }
+  for (const list of notices.values()) {
+    const it = list[0];
+    const md = list.length > 1 ? rangeLabel(list.map((x) => x.date)) : fmtMd(it.date);
     const isBan = it.pendingAction === 'BAN';
     await emitActivityNotice(firestore, {
       personId: it.personId, personDisplayName: it.personDisplayName,

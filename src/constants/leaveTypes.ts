@@ -91,3 +91,6 @@ export const ACTIVATION_TTL_HOURS_DEFAULT = 72;
 export const ACTIVATION_TTL_HOURS_MAX = 168;
 export const AUTH_EMAIL_DOMAIN = 'leave-wallet.invalid';
 export const MIN_PASSWORD_LENGTH = 8;
+
+/** 公假（洽公）沒有額度可扣：時數只記錄，不進零碎池、不折算半日、不月結 */
+export const usesFragmentPool = (t: LeaveType): boolean => t !== 'OFFICIAL';

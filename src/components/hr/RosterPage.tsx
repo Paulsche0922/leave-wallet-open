@@ -5,7 +5,7 @@ import type { PageProps } from '../../App';
 import { db } from '../../config/firebase';
 import { useAccounts, useAllOpenings, usePersonnelList, personName } from '../../hooks/useLedger';
 import { go } from '../../hooks/useHashRoute';
-import { activeDutyRole, can } from '../../utils/rbacGuard';
+import { activeDutyRole, can, dutyForAccount } from '../../utils/rbacGuard';
 import ResetCodeButton from './ResetCodeButton';
 import { approvePersons, issuePersonActivationCodes, type IssuedCode } from '../../services/personnelService';
 import { approveOpenings } from '../../services/ledgerService';
@@ -184,7 +184,7 @@ export default function RosterPage({ session }: PageProps) {
                   if (!p.accountUid || p.accountUid !== acct.uid) {
                     return <Notice tone="red">此人帳號綁定資料不一致，請重新整理後再試。</Notice>;
                   }
-                  const d = activeDutyRole(acct.uid, session.duty);
+                  const d = activeDutyRole(acct.uid, dutyForAccount(session.duty, acct.uid, p.personId));
                   return (
                     <ResetCodeButton key={p.personId} person={p} name={`${pr.rank} ${pr.name}`} actorUid={session.account!.uid} canAll={isCmd} variant="primary" dutyRoleLabel={d ? ROLE_LABELS[d] : null} />
                   );

@@ -1,3 +1,4 @@
+import { leaveAmountText } from '../../utils/leaveAmountText';
 import { useMemo, useState } from 'react';
 import { CheckSquare, Square } from 'lucide-react';
 import { LEAVE_TYPES } from '../../constants/leaveTypes';
@@ -61,7 +62,7 @@ export default function ProcessedRequestsView({ requests, isCmd, today, onResult
               <div className="min-w-0 flex-1 space-y-0.5">
                 <div className="flex flex-wrap items-center justify-between gap-1">
                   <span className="font-black text-stone-900">
-                    {r.personDisplayName}｜{LEAVE_TYPES[r.leaveType].label}{r.fractionalHours > 0 ? `・零碎 ${r.fractionalHours}h` : r.days > 0 ? `・${r.days} 日` : ''}
+                    {r.personDisplayName}｜{LEAVE_TYPES[r.leaveType].label}{leaveAmountText(r.days, r.fractionalHours) && `・${leaveAmountText(r.days, r.fractionalHours)}`}
                   </span>
                   <Badge tone={REQUEST_STATUS_META[r.status].tone}>{REQUEST_STATUS_META[r.status].label}</Badge>
                 </div>

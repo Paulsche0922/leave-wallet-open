@@ -9,6 +9,7 @@ import { personName, usePersonLedger } from '../../hooks/useLedger'; import { pr
 import { useOwnReturnRefill, usePersonFractionalSettlements, usePersonLeaveRequests } from '../../hooks/usePhase3Data';
 import { useRitualNotices } from '../../hooks/useRitualNotices';
 import { submitLeaveRequest, submitLeaveRequestsBatch } from '../../services/leaveRequestService';
+import { officialBlockers } from '../../utils/officialPlace';
 import type {
   LeaveType, OffsetDeductionLeaveType, Personnel, PublicCalendarEntry,
   PublicRosterEntry, YMD,
@@ -26,7 +27,7 @@ import { computeDischarge } from '../../utils/separationAndDischargeEngine';
 import { addDaysYmd, currentYearTaipei, daysBetween, isValidYmd, todayTaipei } from '../../utils/taipeiTime';
 import { buildWalletYear } from '../../utils/walletEngine';
 import { useFragmentBatch } from '../../hooks/useFragmentBatch';
-import { submitFragmentBatch } from '../../services/fragmentLeaveService';
+import { submitFragmentBatch } from '../../services/fragmentLeaveService'; import { useAllDayConfirm } from './AllDayConfirm';
 import { assertNoOverlapFromServer } from '../../services/leaveOverlapVerifyService';
 import ReturnBalanceRefillCard from '../onboarding/ReturnBalanceRefillCard';
 import { Badge, Card, Field, Notice, Select } from '../ui';
@@ -86,8 +87,7 @@ export default function CalendarLeaveApplicationPanel({
   const [offsetEnabled, setOffsetEnabled] = useState(false);
   const [offsetType, setOffsetType] = useState<OffsetDeductionLeaveType>('COMPENSATORY');
   const [offsetReason, setOffsetReason] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState<{ tone: 'green' | 'red'; text: string } | null>(null);
+  const [busy, setBusy] = useState(false); const [msg, setMsg] = useState<{ tone: 'green' | 'red'; text: string } | null>(null);
   useEffect(() => {
     if (!prefill) return;
     setLeaveType(prefill.leaveType); setReason(prefill.reason); setDeputyId(prefill.deputyId ?? '');
@@ -202,6 +202,7 @@ export default function CalendarLeaveApplicationPanel({
     [hasPickedRange, mode, segmentedEval, specialDraft, startDate, requestedHours, startTimeHm, leaveType, fragmentBatch],
   );
 
+  const allDay = useAllDayConfirm({ needed: hasPickedRange && mode === 'DAYS' && startDate === endDate && segmentedEval.regularHolidayDays === 0, stateKey: `${rangeKey}|${targetPerson.personId}`, date: startDate, reason, onSwitchHours: () => setMode('HOURS') });
   if (targetPerson.personId === selfPerson.personId && selfPerson.mustRefillBalancesOnReturn) {
     return <ReturnBalanceRefillCard person={selfPerson} existingReq={ownRefill} actorUid={actorUid} />;
   }
@@ -211,8 +212,10 @@ export default function CalendarLeaveApplicationPanel({
   );
 
   const blockers = !hasPickedRange ? [] : mode === 'DAYS' ? (unsetDates.size > 0 ? [`還有 ${unsetDates.size} 天沒選假別：點上面大圖示一次全部設定，或點格子一天一天選`] : segmentedEval.errors) : mode === 'HOURS' ? (fragmentBatch?.errors ?? []) : (specialDraft?.errors ?? []);
+  const needPlace = hasPickedRange && (mode === 'DAYS' ? segments.some((x) => !x.unset && x.leaveType === 'OFFICIAL') : mode === 'HOURS' ? Boolean(fragmentBatch?.days.some((x) => x.leaveType === 'OFFICIAL')) : mode !== 'TRAINING_END' && leaveType === 'OFFICIAL');
+  const placeBlockers = officialBlockers(needPlace, reason);
   const canSubmitNow = Boolean(
-    hasPickedRange && (
+    hasPickedRange && !allDay.pending && placeBlockers.length === 0 && (
       mode === 'DAYS'
         ? segmentedEval.ok && unsetDates.size === 0
         : mode === 'HOURS' ? fragmentBatch?.ok : specialDraft?.ok
@@ -305,10 +308,8 @@ export default function CalendarLeaveApplicationPanel({
               </div>
               <button type="button" onClick={() => go('nightout')} className="inline-flex items-center gap-1 font-bold text-brand-700 underline"><Moon size={13} />今日外散／外宿</button>
             </div>
-
-
             <LeaveWizard
-              resetKey={`${rangeKey}|${mode}|${targetPerson.personId}`} blockers={blockers} busy={busy} canSubmit={canSubmitNow} onSubmit={handleSubmit}
+              resetKey={`${rangeKey}|${mode}|${targetPerson.personId}`} blockers={[...blockers, ...allDay.blockers, ...placeBlockers]} busy={busy} canSubmit={canSubmitNow} onSubmit={handleSubmit}
               submitLabel={proxyMode === 'PROXY' && canProxy ? `確認無誤，代填呈報假參（${personName(targetPerson)}）` : '確認無誤，呈報假參'}
               steps={[
                 { key: 'type', label: '選假別', title: mode === 'HOURS' ? '選假別、幾點開始、請幾小時' : mode === 'TRAINING_END' ? '填結訓假天數' : '每一天要用哪種假？', content: (
@@ -322,10 +323,11 @@ export default function CalendarLeaveApplicationPanel({
                   />
                 ) },
                 { key: 'reason', label: '填事由', title: '為什麼請假？（必填）', content: (
-                  <LeaveReasonStep reason={reason} onReason={setReason} deputyId={deputyId} onDeputy={setDeputyId} deputies={deputies} />
+                  <LeaveReasonStep needPlace={needPlace} reason={reason} onReason={setReason} deputyId={deputyId} onDeputy={setDeputyId} deputies={deputies} />
                 ) },
                 { key: 'confirm', label: '確認送出', title: '看一下對不對，就可以送出', content: (
                   <>
+                    {allDay.node}
                     <LeaveRecap reason={reason} deputyName={selectedDeputy?.personDisplayName ?? null} />
                     {previewModel && (
                       <LeavePreSubmitSummaryCard

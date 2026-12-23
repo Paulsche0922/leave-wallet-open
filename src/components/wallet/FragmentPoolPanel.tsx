@@ -13,7 +13,7 @@ export default function FragmentPoolPanel({ yearMonth, lines }: {
   return (
     <div className="mb-3 rounded-2xl bg-white p-3 ring-1 ring-stone-200" data-testid="fragment-pool-panel">
       <div className="mb-2 flex items-center gap-1.5 text-sm font-black text-stone-800"><Hourglass size={16} />{m} 月零碎假統計（零碎池）</div>
-      <p className="mb-2 text-[11px] font-semibold text-stone-500">按小時請的假，每個假別各自一池（事假、家庭照顧、身心調適、病假、喪假…）：滿 4 小時扣 0.5 日、8 小時算 1 日；月底沒滿 4 小時的零頭帶到下個月。</p>
+      <p className="mb-2 text-[11px] font-semibold text-stone-500">按小時請的假，每個假別各自一池（事假、家庭照顧、身心調適、病假、喪假…；公假不扣假，不算在這裡）：滿 4 小時扣 0.5 日、8 小時算 1 日；月底沒滿 4 小時的零頭帶到下個月。</p>
       {lines.length === 0 ? (
         <p className="rounded-xl bg-stone-50 p-2.5 text-xs text-stone-600">這個月還沒有零碎假。</p>
       ) : (

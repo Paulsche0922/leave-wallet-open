@@ -17,8 +17,9 @@ import { verifySchedule } from '../../services/walletVerifyService';
 import { submitWeeklyLeaveReport } from '../../services/weeklyScheduleService';
 import { AUTO_FALLBACK_LABEL, needsLeaveTypeReport, planAutoFallback } from '../../utils/autoLeaveFallbackEngine';
 import { Badge, Button, Field, Input, Notice, Select, Sheet } from '../ui';
-import LeaveBalanceBoard from './LeaveBalanceBoard';
 import ReportDayGrid from './ReportDayGrid';
+import OfficialPlacePicker from './OfficialPlacePicker';
+import { officialBlockers, splitPlace, withPlace } from '../../utils/officialPlace';
 import { otherLeaveRemainText } from '../../utils/savingsOrderEngine';
 import RitualLeavePicker from './RitualLeavePicker';
 
@@ -137,8 +138,18 @@ export default function ScheduleReportSheet({
     setRows(plan.allocations);
   };
 
+  // 洽公地點寫在事由前面；只有洽公那幾列帶地點
+  const rawReason = rows.find((r) => r.reason)?.reason ?? '';
+  const needPlace = rows.some((r) => r.leaveType === 'OFFICIAL');
+  const place = splitPlace(rows.find((r) => r.leaveType === 'OFFICIAL' && r.reason)?.reason ?? rawReason).place;
+  const reasonText = splitPlace(rawReason).text;
+  const setReasonAll = (p: string, t: string) => setRows(rows.map((x) => ({ ...x, reason: x.leaveType === 'OFFICIAL' ? withPlace(p, t) : t })));
+
   const submit = async () => {
     setErr(null);
+    const officialRow = rows.find((r) => r.leaveType === 'OFFICIAL');
+    const placeIssues = officialBlockers(needPlace, officialRow?.reason ?? '');
+    if (placeIssues.length) return setErr(placeIssues.join('；'));
     const restore: EarlyLeaveRestore | null = useRestore
       ? { leaveType: restoreType, days: 0.5, reason: restoreReason }
       : null;
@@ -203,7 +214,6 @@ export default function ScheduleReportSheet({
 
         {entry.nonRegularDays > 0 ? (
           <div className="space-y-2">
-            {wallet && <LeaveBalanceBoard rows={wallet.rows} year={wallet.year} using={rows} />}
             <button type="button" onClick={autoFill} aria-label="自動依序填假別" data-testid="report-autofill"
               className="tap flex w-full items-center gap-3 rounded-2xl bg-amber-400 px-4 py-3 text-left text-stone-950 shadow-md ring-2 ring-amber-600 active:scale-[0.99]">
               <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white text-2xl">⚡</span>
@@ -212,7 +222,7 @@ export default function ScheduleReportSheet({
                 <span className="block text-xs font-bold">系統依序幫你選：{AUTO_FALLBACK_LABEL}</span>
               </span>
             </button>
-            <div className="text-sm font-bold text-stone-800">或自己點格子選每一天的假別：</div>
+            <div className="text-sm font-bold text-stone-800">或自己點格子選每一天的假別（圖示下面＝扣掉這次後還剩幾日）：</div>
             <ReportDayGrid
               startDate={entry.leaveStartDate ?? ''} endDate={entry.leaveEndDate ?? ''} slots={slots} rows={rows} onChangeRows={setRows}
               types={reportTypes} remainText={remainText} disabledReason={reportDisabled}
@@ -221,10 +231,11 @@ export default function ScheduleReportSheet({
             <div className="text-xs font-semibold text-stone-600" data-testid="report-gate-hint">
               {savingsGone ? '慰假、補假、榮譽假都已用完，可以選預假或事假（年度 7 日）。' : '請先用完慰假、補假、榮譽假；三種都用完才會出現預假與事假。'}
             </div>
+            {needPlace && <OfficialPlacePicker place={place} onPick={(v) => setReasonAll(v, reasonText)} />}
             {(rows.some((r) => !SAVINGS.includes(r.leaveType)) || entry.confinementApplied) && (
               <Field label="事由（必填）" hint="慰假、補假、榮譽假免填；其他假別都要寫原因">
-                <Input aria-label="核銷事由" value={rows.find((r) => r.reason)?.reason ?? ''} placeholder="例：家中有事、看病、參加婚禮"
-                  data-testid="report-reason" onChange={(e) => setRows(rows.map((x) => ({ ...x, reason: e.target.value })))} />
+                <Input aria-label="核銷事由" value={reasonText} placeholder="例：家中有事、看病、參加婚禮"
+                  data-testid="report-reason" onChange={(e) => setReasonAll(place, e.target.value)} />
               </Field>
             )}
             {rows.some((r) => r.leaveType === 'INDIGENOUS') && entry.leaveStartDate && entry.leaveEndDate && (

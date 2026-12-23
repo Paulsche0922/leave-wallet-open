@@ -7,7 +7,7 @@ import { go } from '../../hooks/useHashRoute';
 import { useAccounts, useActivations, usePersonnelList, personName } from '../../hooks/useLedger';
 import { assignRole, createInviteCodes, revokeActivation, setDutyMembers, setUnitDisplayName } from '../../services/adminService';
 import { ASSIGNABLE_ROLES, ROLE_LABELS } from '../../constants/leaveTypes';
-import { activeDutyRole } from '../../utils/rbacGuard';
+import { activeDutyRole, dutyForAccount } from '../../utils/rbacGuard';
 import { formatTaipeiDateTime } from '../../utils/taipeiTime';
 import { inviteLink } from '../../utils/inviteLink';
 import SharedInviteCard from './SharedInviteCard';
@@ -61,14 +61,18 @@ export default function AdminPage({ session }: PageProps) {
   };
   const acctOpt = (uid: string) => accounts.data.find((a) => a.uid === uid);
   type DutyPick = '' | 'duty_officer' | 'duty_nco';
-  const dutyOf = (uid: string): DutyPick => (duty?.dutyOfficerUids.includes(uid) ? 'duty_officer' : duty?.dutyNcoUids.includes(uid) ? 'duty_nco' : '');
+  const dutyFor = (uid: string) => dutyForAccount(duty, uid, acctOpt(uid)?.personId ?? '');
+  const dutyOf = (uid: string): DutyPick => { const d = dutyFor(uid); return d?.dutyOfficerUids.includes(uid) ? 'duty_officer' : d?.dutyNcoUids.includes(uid) ? 'duty_nco' : ''; };
   const officerCount = duty?.dutyOfficerUids.length ?? 0;
   const ncoCount = duty?.dutyNcoUids.length ?? 0;
   /** 單人切換值星身分：有就開值星看板，沒有就收回（可多位值星官、多位值星班長） */
   const setDutyFor = (uid: string, name: string, pick: DutyPick) => run(async () => {
     const member = (u: string) => { const a = acctOpt(u); return a ? [{ uid: u, personId: a.personId }] : []; };
-    const officers = (duty?.dutyOfficerUids ?? []).filter((u) => u !== uid).flatMap(member);
-    const ncos = (duty?.dutyNcoUids ?? []).filter((u) => u !== uid).flatMap(member);
+    // 同一人的舊帳號（重設密碼前）一併拿掉
+    const pid = acctOpt(uid)?.personId;
+    const keep = (u: string) => u !== uid && acctOpt(u)?.personId !== pid;
+    const officers = (duty?.dutyOfficerUids ?? []).filter(keep).flatMap(member);
+    const ncos = (duty?.dutyNcoUids ?? []).filter(keep).flatMap(member);
     if (pick === 'duty_officer') officers.push(...member(uid));
     if (pick === 'duty_nco') ncos.push(...member(uid));
     await setDutyMembers(db, me.uid, { officers, ncos });
@@ -79,18 +83,22 @@ export default function AdminPage({ session }: PageProps) {
     <>
       {msg && <Notice tone={msg.tone}>{msg.text}</Notice>}
       <Card title="回報簡訊連隊抬頭">
+        {/* 說明放在整列下面，按鈕才會跟輸入框對齊 */}
         <div className="flex items-end gap-2">
-          <Field label={`顯示名稱（未填預設「${DEFAULT_UNIT_NAME}」）`} hint="顯示於值星一鍵複製回報簡訊第一行">
-            <Input value={unitName} onChange={(e) => setUnitName(e.target.value)} maxLength={20} placeholder={DEFAULT_UNIT_NAME} />
-          </Field>
-          <Button onClick={() => run(async () => { await setUnitDisplayName(db, me.uid, unitName, session.config); return `已儲存連隊抬頭：${unitName.trim() || DEFAULT_UNIT_NAME}`; })}>儲存</Button>
+          <div className="min-w-0 flex-1">
+            <Field label={`顯示名稱（未填預設「${DEFAULT_UNIT_NAME}」）`}>
+              <Input value={unitName} onChange={(e) => setUnitName(e.target.value)} maxLength={20} placeholder={DEFAULT_UNIT_NAME} />
+            </Field>
+          </div>
+          <Button className="shrink-0 self-end" onClick={() => run(async () => { await setUnitDisplayName(db, me.uid, unitName, session.config); return `已儲存連隊抬頭：${unitName.trim() || DEFAULT_UNIT_NAME}`; })}>儲存</Button>
         </div>
+        <p className="mt-1.5 text-xs text-stone-500">顯示於值星一鍵複製回報簡訊第一行</p>
       </Card>
       <Card
         title={<span className="flex items-center gap-1.5"><UserCog size={18} />角色權限與值星身分（{accounts.data.length} 個已開通帳號）</span>}
         right={<Button variant="secondary" onClick={() => go('admin', 'password')}><KeySquare size={16} />密碼重設與紀錄</Button>}
       >
-        <p className="mb-2 flex items-center gap-1.5 text-xs text-stone-600"><ShieldCheck size={14} />值星身分：目前值星官 {officerCount} 人、值星班長 {ncoCount} 人。點姓名格子選「值星官」或「值星班長」即開啟值星看板，選「無」即收回；固定有效，不用每週改，沿用原帳號密碼。</p>
+        <p className="mb-2 flex items-start gap-1.5 text-xs text-stone-600"><ShieldCheck size={14} className="mt-0.5 shrink-0" /><span>值星身分：目前值星官 {officerCount} 人、值星班長 {ncoCount} 人。點姓名格子選「值星官」或「值星班長」即開啟值星看板，選「無」即收回；固定有效，不用每週改，沿用原帳號密碼。</span></p>
         <Input aria-label="搜尋帳號" placeholder="搜尋姓名" value={q} onChange={(e) => setQ(e.target.value)} />
         <p className="mt-2 text-xs font-bold text-stone-500">點姓名格子設定角色與值星（格子下方小字＝目前身分）</p>
         <div className="mt-1.5">
@@ -98,7 +106,7 @@ export default function AdminPage({ session }: PageProps) {
             onToggle={(uid) => setOpenUid(uid)}
             tiles={rows.map(({ a, name }) => {
               const pr = personOf(a.personId)?.approvedProfile ?? personOf(a.personId)?.submittedProfile;
-              const d = activeDutyRole(a.uid, duty);
+              const d = activeDutyRole(a.uid, dutyFor(a.uid));
               const tag = [a.role !== 'member' ? ROLE_LABELS[a.role] : '', d ? ROLE_LABELS[d] : ''].filter(Boolean).join('＋');
               return { id: a.uid, dept: pr?.department ?? '未分組', rank: pr?.rank ?? '', name: pr?.name ?? name, tag: tag || undefined };
             })} />
@@ -188,7 +196,7 @@ export default function AdminPage({ session }: PageProps) {
               <div className="mb-1.5 text-sm font-black">協助重設密碼（忘記密碼）</div>
               {(() => {
                 const targetPerson = personOf(openRow.a.personId);
-                const targetDuty = activeDutyRole(openRow.a.uid, duty);
+                const targetDuty = activeDutyRole(openRow.a.uid, dutyFor(openRow.a.uid));
                 if (openRow.a.uid === me.uid) {
                   return <Notice tone="stone">自己的密碼請回首頁最下方按「改密碼」；若忘記密碼請於電腦執行 <code>npm run reset:password</code>。</Notice>;
                 }

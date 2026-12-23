@@ -36,14 +36,14 @@ export function ActionTile({
   return (
     <button
       type="button" onClick={onClick} data-testid={testId} aria-pressed={active}
-      className={`flex min-h-[88px] w-full items-start gap-3 rounded-2xl p-3 text-left ring-2 transition active:scale-[0.98] ${active ? t.on : t.off}`}
+      className={`flex min-h-[112px] w-full items-center gap-3.5 rounded-3xl p-3.5 text-left ring-2 transition active:scale-[0.98] ${active ? t.on : t.off}`}
     >
-      <span className={`grid h-11 w-11 shrink-0 place-items-center rounded-xl ${active ? 'bg-white/20 text-white' : t.icon}`}>{icon}</span>
+      <span className={`grid h-[72px] w-[72px] shrink-0 place-items-center rounded-2xl [&>svg]:h-11 [&>svg]:w-11 ${active ? 'bg-white/20 text-white' : t.icon}`}>{icon}</span>
       <span className="min-w-0 flex-1">
-        <span className="flex items-center gap-1 text-base font-black leading-tight">
+        <span className="flex flex-wrap items-center gap-1 text-[22px] font-black leading-tight">
           {title}{active && <span className="rounded-full bg-white/25 px-1.5 text-[11px]">填寫中 ↓</span>}
         </span>
-        <span className={`mt-0.5 block text-xs leading-snug ${active ? 'text-white/90' : 'opacity-80'}`}>{desc}</span>
+        <span className={`mt-1 block text-[15px] font-semibold leading-snug ${active ? 'text-white/90' : 'opacity-80'}`}>{desc}</span>
         {extra}
       </span>
     </button>
@@ -52,8 +52,8 @@ export function ActionTile({
 
 function SectionLabel({ step, children }: { step: string; children: ReactNode }) {
   return (
-    <div className="flex items-center gap-2 text-sm font-black text-stone-800">
-      <span className="grid h-6 w-6 place-items-center rounded-full bg-stone-800 text-xs text-white">{step}</span>
+    <div className="flex items-center gap-2 text-lg font-black leading-snug text-stone-900">
+      <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-stone-800 text-base text-white">{step}</span>
       {children}
     </div>
   );
@@ -82,12 +82,12 @@ export function LeavePathTiles({ activeMode, canProxy, onPick }: LeavePathTilesP
       <SectionLabel step="2">我要請假：選一種方式{canProxy ? '（可替弟兄代填）' : ''}</SectionLabel>
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
         <ActionTile
-          tone="brand" icon={<CalendarCheck2 size={24} />} title="整日請假" testId="leave-path-DAYS"
-          desc="一天以上的假，例如週五～週一；每天可選不同假別" active={activeMode === 'DAYS'} onClick={() => onPick('DAYS')}
+          tone="brand" icon={<CalendarCheck2 size={24} />} title="整天不在營" testId="leave-path-DAYS"
+          desc="整日假：整天都不回來（回家、放假），例如週五～週一" active={activeMode === 'DAYS'} onClick={() => onPick('DAYS')}
         />
         <ActionTile
-          tone="sky" icon={<Clock3 size={24} />} title="零碎時數" testId="leave-path-HOURS"
-          desc="只請幾小時，例如 07:30～08:00；多天同時段一次送" active={activeMode === 'HOURS'} onClick={() => onPick('HOURS')}
+          tone="sky" icon={<Clock3 size={24} />} title="出去幾小時就回來" testId="leave-path-HOURS"
+          desc="零碎假：當天會回營，例如洽公、看診、辦事" active={activeMode === 'HOURS'} onClick={() => onPick('HOURS')}
         />
         <ActionTile
           tone="violet" icon={<GraduationCap size={24} />} title="結訓假" testId="leave-path-TRAINING_END"
@@ -115,7 +115,7 @@ export function StaffToolTiles({
   return (
     <div className="space-y-2" data-testid="staff-tool-tiles">
       <SectionLabel step="★">排表工具（假參／連長）</SectionLabel>
-      <div className="grid grid-cols-2 gap-2">
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
         {canScheduleWeek && (
           <ActionTile
             tone="amber" icon={<CalendarPlus size={24} />} title="排週表" testId="tile-schedule"

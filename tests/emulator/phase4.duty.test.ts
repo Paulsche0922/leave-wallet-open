@@ -113,8 +113,22 @@ describe('Phase 4：值星官／值星班長六級權限邊界、收假清點打
       }),
     );
 
-    // 4. 非值星之一般同袍（m2）不可讀取或竄改收假現場清點打勾紀錄
-    await assertFails(getDoc(doc(normalMemberDb, `lw_duty_checkoffs/${ckId}`)));
+    // 4. 非值星之一般同袍（m2）讀得到自己的返營紀錄、讀不到別人的，也不能把清點改掉
+    await assertSucceeds(getDoc(doc(normalMemberDb, `lw_duty_checkoffs/${ckId}`)));
+    await seedDoc(env, 'lw_duty_checkoffs/2027-04-12_p-m1', { date: '2027-04-12', personId: 'p-m1', checked: true });
+    await assertFails(getDoc(doc(normalMemberDb, 'lw_duty_checkoffs/2027-04-12_p-m1')));
+    // 本人返營回報：只能寫自己的名字、前後幾天
+    await seedDoc(env, 'lw_public_roster/p-m2', { personDisplayName: '上兵 李大華', department: '二排' });
+    const today = new Date(Date.now() + 8 * 3_600_000).toISOString().slice(0, 10);
+    const self = (personId: string, date: string, name = '上兵 李大華', suffix = '') => setDoc(doc(normalMemberDb, `lw_duty_checkoffs/${date}_${personId}${suffix}`), {
+      date, personId, personDisplayName: name, department: '二排', returnClock: '23:59', checked: true,
+      checkedAt: `${date}T21:00:00+08:00`, bySelf: true, updatedBy: U.m2.uid, updatedAt: serverTimestamp(),
+    });
+    await assertSucceeds(self('p-m2', today));
+    await assertSucceeds(self('p-m2', today, '上兵 李大華', '_N'));
+    await assertFails(self('p-m1', today));
+    await assertFails(self('p-m2', today, '上兵 別人'));
+    await assertFails(self('p-m2', '2027-04-12'));
     await assertFails(
       toggleDutyReturnCheckoff(normalMemberDb, {
         date: '2027-04-12',

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
-import { collection, onSnapshot } from 'firebase/firestore';
+import { collection } from 'firebase/firestore';
+import { onSnapshot } from '../services/syncedSnapshot';
 import { auth, db } from '../config/firebase';
 import { C } from '../services/collections';
 import type { RitualYearNotice } from '../types/models';

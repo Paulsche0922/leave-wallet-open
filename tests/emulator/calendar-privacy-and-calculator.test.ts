@@ -229,6 +229,23 @@ describe('全連共用放假行事曆：草稿保密、連長微調與核定公�
     );
     expect(noSnap.size).toBe(1);
 
+    // 值星官可查已核定的洽公（看事由用）；事假等其他假單仍讀不到
+    const req = { personId: 'p-m1', status: 'APPROVED', reason: '上級單位洽公' };
+    await seedDoc(env, 'lw_leave_requests/off-m1', { ...req, leaveType: 'OFFICIAL' });
+    await seedDoc(env, 'lw_leave_requests/pers-m1', { ...req, leaveType: 'PERSONAL', reason: '私事' });
+    await seedDoc(env, 'lw_leave_requests/wait-m1', { ...req, leaveType: 'OFFICIAL', status: 'PENDING_HR' });
+    const offSnap = await assertSucceeds(getDocs(query(collection(dutyDb, 'lw_leave_requests'), where('status', '==', 'APPROVED'), where('leaveType', '==', 'OFFICIAL'))));
+    expect(offSnap.size).toBe(1);
+    await assertFails(getDoc(doc(dutyDb, 'lw_leave_requests/pers-m1')));
+    await assertFails(getDoc(doc(dutyDb, 'lw_leave_requests/wait-m1')));
+
+    // 重設密碼換了新帳號：名單上是舊帳號代號、但人員代號對得上，仍算值星
+    await seedDoc(env, 'lw_duty/current', {
+      dutyOfficerUids: ['old-uid'], dutyOfficerPersonIds: ['p-m2'], dutyNcoUids: [], dutyNcoPersonIds: [],
+      validFrom: new Date(Date.now() - 3_600_000), validUntil: new Date(Date.now() + 86_400_000), updatedBy: U.cmd.uid, updatedAt: new Date(),
+    });
+    await assertSucceeds(getDocs(query(collection(dutyDb, 'lw_leave_requests'), where('status', '==', 'APPROVED'), where('leaveType', '==', 'OFFICIAL'))));
+
     // 值星官不可讀他人病假單與他人主檔
     await assertFails(getDoc(doc(dutyDb, 'lw_leave_records/sick-m1')));
     await assertFails(getDoc(doc(dutyDb, 'lw_personnel/p-m1')));

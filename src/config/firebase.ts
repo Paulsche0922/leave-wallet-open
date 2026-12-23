@@ -1,6 +1,6 @@
 import { initializeApp } from 'firebase/app';
 import { connectAuthEmulator, getAuth } from 'firebase/auth';
-import { connectFirestoreEmulator, getFirestore } from 'firebase/firestore';
+import { connectFirestoreEmulator, initializeFirestore, persistentLocalCache, persistentMultipleTabManager } from 'firebase/firestore';
 
 /**
  * Firebase 連線初始化（純 Firestore + Auth，不依賴 Cloud Functions／免升級 Blaze）：
@@ -38,7 +38,10 @@ const config = USE_EMULATOR
 
 export const app = initializeApp(config);
 export const auth = getAuth(app);
-export const db = getFirestore(app);
+// 讀過的資料存在手機裡：30 分鐘內重開只算有變動的部分，省免費讀取額度（登出時清掉，見 logoutAndClear）
+export const db = initializeFirestore(app, typeof indexedDB === 'undefined' ? {} : {
+  localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
+});
 
 if (USE_EMULATOR) {
   // 以目前網址的主機名稱連線，手機在同一 Wi-Fi 以區網 IP 開啟時也能用

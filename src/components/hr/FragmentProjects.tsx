@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { CheckCheck, Clock3, XCircle, Zap } from 'lucide-react';
+import { Check, CheckCheck, Clock3, XCircle, Zap } from 'lucide-react';
 import { db } from '../../config/firebase';
 import { LEAVE_TYPES } from '../../constants/leaveTypes';
 import { reviewFragments, type FragmentContext } from '../../services/fragmentReviewService';
@@ -7,9 +7,8 @@ import type { LeaveRequest, WeeklyScheduleEntry } from '../../types/models';
 import { fragmentKey, fragmentProjects } from '../../utils/fragmentProjects';
 import { checkOwnTimeOverlap } from '../../utils/overlapAndDeputyChecker';
 import { dowLabel } from '../../utils/taipeiTime';
-import { getLeaveBlockPalette } from '../../utils/leaveColorTheme';
 import MiniBtn from './MiniBtn';
-import SmsNoteEditor from './SmsNoteEditor';
+import SmsNoteEditor from './SmsNoteEditor'; import TaskConflictNote from './TaskConflictNote';
 import { smsNoteId, useSmsNotes } from '../../services/smsNoteService';
 
 const md = (d: string) => `${Number(d.slice(5, 7))}/${Number(d.slice(8))}`;
@@ -24,11 +23,13 @@ interface Props {
   run: (fn: () => Promise<string>) => void;
   date?: string;
   exception?: (r: LeaveRequest) => ReactNode;
+  /** 只顯示符合條件的組（以該組第一張單判斷） */
+  only?: (r: LeaveRequest) => boolean;
 }
 
 export default function FragmentProjects(props: Props) {
   return fragmentProjects(props.requests).map(({ personId, groups }) => {
-    const visible = groups.filter(rows => !props.date || rows.some(r => r.startDate === props.date));
+    const visible = groups.filter(rows => (!props.date || rows.some(r => r.startDate === props.date)) && (!props.only || props.only(rows[0])));
     if (!visible.length) return null;
     const first = visible[0][0];
     return (
@@ -62,37 +63,22 @@ function FragmentGroup({ rows, contextFor, requests, schedules, issueFor, busy, 
     return errors.length ? errors.join('、') : null;
   };
   const ok = rows.filter((r) => !issueOf(r));
-  const hours = rows.reduce((n, r) => n + r.fractionalHours, 0);
   const act = (list: LeaveRequest[], kind: 'approve' | 'pass') => run(() => reviewFragments(db, list, ctx, kind, '', override));
   const approveKind: 'approve' | 'pass' = initial ? 'pass' : 'approve';
   const showApprove = initial || canApprove;
   const smsNotes = useSmsNotes(canApprove);
-  const tile = (n: string, label: string, cls: string) => (
-    <div className={`flex min-w-[64px] flex-col items-center justify-center rounded-xl px-2.5 py-1.5 ${cls}`}>
-      <span className="text-[11px] font-bold">{label}</span>
-      <span className="text-2xl font-black leading-none">{n}</span>
-    </div>
-  );
   return (
     <div className="space-y-2 border-t border-sky-100 p-3" data-testid={'frag-group-' + first.id}>
-      <div className="flex flex-wrap items-center gap-1.5 text-sm font-black">
-        <Badge tone="blue">零碎假</Badge><span>{LEAVE_TYPES[first.leaveType].label}・{rows.length} 天</span>
+      <div className="flex items-start justify-between gap-2" data-testid={'frag-case-' + first.id}>
+        <div className="text-lg font-black leading-tight text-stone-900">{LEAVE_TYPES[first.leaveType].label}・{rows.length > 1 ? `${rows.length} 天 × ` : ''}{first.fractionalHours} 小時</div>
         <Badge tone={initial ? 'amber' : 'violet'}>{initial ? '待假參初審' : '待連長複審'}</Badge>
       </div>
-      <div className="space-y-1.5 rounded-xl bg-stone-50 p-2.5 ring-1 ring-stone-200" data-testid={'frag-case-' + first.id}>
-        <div className="text-sm font-black text-brand-800">{first.startAt.slice(11, 16)}～{first.endAt.slice(11, 16)}</div>
-        <div className="flex flex-wrap items-center gap-1.5">
-          {tile(`${first.fractionalHours}h`, '每次', 'bg-stone-900 text-white')}
-          <span className="text-lg font-black text-stone-400">×</span>
-          {tile(`${rows.length}天`, '天數', 'bg-white text-stone-900 ring-1 ring-stone-300')}
-          <span className="text-lg font-black text-stone-400">=</span>
-          {tile(`${hours}h`, LEAVE_TYPES[first.leaveType].label, getLeaveBlockPalette(first.leaveType).swatchCls)}
-          <span className="rounded-full bg-amber-100 px-2.5 py-1 text-sm font-black text-amber-900 ring-1 ring-amber-300">📌 {first.reason || '未填事由'}</span>
-        </div>
-        {first.dutyDeputyDisplayName && <div className="text-xs text-stone-600">代理人：{first.dutyDeputyDisplayName}</div>}
-        <div className="text-[11px] text-stone-500">零碎時數先進零碎池，月底滿 4 小時才扣 0.5 日</div>
+      <div className="text-base font-black leading-snug text-brand-800">
+        {rows.map((r) => `${md(r.startDate)}（${dowLabel(r.startDate)}）`).join('、')} {first.startAt.slice(11, 16)}～{first.endAt.slice(11, 16)}<span className="ml-1.5 text-sm text-sky-700">會回營</span>
       </div>
-      <div className="text-xs font-bold text-stone-800">申請人：本人（{first.personDisplayName}）</div>
+      <div className="border-l-4 border-amber-400 pl-2.5 text-xl font-black leading-snug text-stone-900 break-words">{first.reason || '未填事由'}</div>
+      {first.dutyDeputyDisplayName && <div className="text-xs font-bold text-stone-500">代理人：{first.dutyDeputyDisplayName}</div>}
+      <TaskConflictNote ranges={rows} extra={rows.flatMap((r) => { const i = issueOf(r); return i ? [{ text: `${md(r.startDate)} ${i}（請退回補正）` }] : []; })} />
       {date && rows.length > 1 && <p className="text-xs font-bold text-amber-800">以下包含其他日期，可整批或逐日處理</p>}
       {isCmd && first.leaveType === 'PERSONAL' && <label className="flex min-h-11 items-center gap-2 text-xs font-bold">
         <input type="checkbox" checked={override} onChange={(e) => setOverride(e.target.checked)} />核准時將事假改扣預假
@@ -108,15 +94,22 @@ function FragmentGroup({ rows, contextFor, requests, schedules, issueFor, busy, 
           </div>
         </div>
       ) : (
-        <div className="grid grid-cols-2 gap-2 [&_svg]:shrink-0">
-          <Button disabled={busy || !ok.length || !showApprove} data-testid={'frag-batch-approve-' + first.id} onClick={() => act(ok, approveKind)}>
-            <CheckCheck size={16} />{approveKind === 'pass' ? '整批初審通過' : '整批核定'}（{ok.length} 筆）
-          </Button>
+        <div className="flex gap-1.5 [&>button]:min-h-[52px] [&>button]:flex-1 [&>button]:!whitespace-normal [&>button]:!px-2 [&>button]:text-base [&_svg]:shrink-0">
+          {showApprove && (
+            <Button variant={initial ? 'secondary' : undefined} disabled={busy || !ok.length} data-testid={'frag-batch-approve-' + first.id} onClick={() => act(ok, approveKind)}>
+              {approveKind === 'pass' ? <Check size={18} /> : <CheckCheck size={18} />}{approveKind === 'pass' ? '送連長' : '准假'}{rows.length > 1 ? `（${ok.length}）` : ''}
+            </Button>
+          )}
+          {isCmd && initial && (
+            <Button disabled={busy || !ok.length} data-testid={'frag-direct-' + first.id} onClick={() => act(ok, 'approve')}><Zap size={18} />直批{rows.length > 1 ? `（${ok.length}）` : ''}</Button>
+          )}
           <Button variant="danger" disabled={busy} data-testid={'frag-batch-reject-' + first.id} onClick={() => setRejecting(rows)}>
-            <XCircle size={16} />整批退回（{rows.length} 筆）
+            <XCircle size={18} />退回
           </Button>
         </div>
       )}
+      <details>
+        <summary className="min-h-11 cursor-pointer py-3 text-sm font-bold text-stone-600">{rows.length > 1 ? '逐天處理、' : ''}簡訊事由{isCmd && exception ? '、作廢' : ''}</summary>
       <ul className="divide-y divide-stone-100 rounded-xl ring-1 ring-stone-200">
         {rows.map((r) => {
           const issue = issueOf(r);
@@ -124,23 +117,18 @@ function FragmentGroup({ rows, contextFor, requests, schedules, issueFor, busy, 
             <li key={r.id} className="space-y-1 px-2.5 py-2" data-testid={'frag-item-' + r.id}>
               <div className="text-base font-black text-stone-900">{md(r.startDate)}（{dowLabel(r.startDate)}）<span className="ml-1.5 text-xs font-bold text-stone-500">{r.startAt.slice(11, 16)}～{r.endAt.slice(11, 16)}・{r.fractionalHours}h</span></div>
               {issue && <div className="text-xs font-bold text-red-700">⚠️ {issue}（請退回補正）</div>}
-              <div className="flex gap-1.5 [&>button]:flex-1 [&>button]:justify-center">
-                {showApprove && <MiniBtn tone="ok" disabled={busy || !!issue} onClick={() => act([r], approveKind)}><CheckCheck size={15} />{approveKind === 'pass' ? '通過' : '核定'}</MiniBtn>}
+              {rows.length > 1 && <div className="flex gap-1.5 [&>button]:flex-1 [&>button]:justify-center">
+                {showApprove && <MiniBtn tone="ok" disabled={busy || !!issue} onClick={() => act([r], approveKind)}>{approveKind === 'pass' ? <Check size={15} /> : <CheckCheck size={15} />}{approveKind === 'pass' ? '通過' : '核定'}</MiniBtn>}
                 <MiniBtn tone="bad" disabled={busy} onClick={() => setRejecting([r])}><XCircle size={15} />退回</MiniBtn>
                 {isCmd && initial && <MiniBtn tone="zap" disabled={busy || !!issue} onClick={() => act([r], 'approve')}><Zap size={15} />直批</MiniBtn>}
-              </div>
+              </div>}
               {canApprove && <SmsNoteEditor key={smsNotes.get(smsNoteId(r.id)) ?? ''} leaveRequestId={r.id} personId={r.personId} actorUid={ctx.actor.uid} current={smsNotes.get(smsNoteId(r.id))} />}
             </li>
           );
         })}
       </ul>
-      {isCmd && initial && ok.length > 0 && (
-        <Button variant="secondary" className="w-full" disabled={busy} onClick={() => act(ok, 'approve')}><Zap size={16} />⚡連長整批直批（{ok.length} 筆）</Button>
-      )}
-      {isCmd && exception && <details>
-        <summary className="min-h-11 cursor-pointer py-3 text-xs font-semibold text-stone-600">個別處置（作廢或退回）</summary>
-        {rows.map(r => <div className="mb-2" key={r.id}>{r.startDate}{exception(r)}</div>)}
-      </details>}
+        {isCmd && exception && rows.map(r => <div className="my-2 text-sm" key={r.id}>{r.startDate}{exception(r)}</div>)}
+      </details>
     </div>
   );
 }

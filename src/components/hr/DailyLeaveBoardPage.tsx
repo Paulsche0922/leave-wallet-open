@@ -1,13 +1,14 @@
 import { useMemo, useState } from 'react';
-import { Check, ChevronLeft, ChevronRight, ClipboardCopy } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, ClipboardCopy, ListChecks } from 'lucide-react';
 import type { PageProps } from '../../App';
 import { RANK_TIER_LABELS, RANKS } from '../../constants/leaveTypes';
 import { useAllAbsenceRecords } from '../../hooks/useCalendarAndCalculator';
 import { useAllHistory, useAllLeaveRecords, useAllSchedules, usePersonnelList } from '../../hooks/useLedger';
 import { useAllLeaveRequests } from '../../hooks/usePhase3Data';
+import { go } from '../../hooks/useHashRoute';
 import { useEarlyReleases } from '../../services/earlyReleaseService';
 import type { RankTier } from '../../types/models';
-import { buildDailyBoard, DAY_KIND_LABEL, dayItemSpan, filterDailyBoard, formatDailyBoard, IN_CAMP, type DayItem, type DayItemKind } from '../../utils/dailyLeaveBoard';
+import { buildDailyBoard, DAY_KIND_LABEL, dayItemSpan, filterDailyBoard, formatDailyBoard, IN_CAMP, OFFICIAL_LABEL, ON_LEAVE, type DayItem, type DayItemKind } from '../../utils/dailyLeaveBoard';
 import { compareDepartment } from '../../utils/departmentOrder';
 import { addDaysYmd, dowLabel, todayTaipei } from '../../utils/taipeiTime';
 import { Badge, Button, Card, Empty, Field, Input, Notice, Select } from '../ui';
@@ -44,7 +45,7 @@ export default function DailyLeaveBoardPage(_: PageProps) {
   const shown = filterDailyBoard(scoped, { type, department: null, rank: null });
   const away = shown.filter((p) => p.items.length > 0);
   const camp = shown.filter((p) => p.items.length === 0);
-  const types = useMemo(() => [...new Set(board.flatMap((p) => p.items.flatMap((i) => i.types)))].sort((a, b) => a.localeCompare(b, 'zh-Hant')), [board]);
+  const types = useMemo(() => [...new Set(board.flatMap((p) => p.items.flatMap((i) => i.types)))].filter((t) => t !== OFFICIAL_LABEL).sort((a, b) => a.localeCompare(b, 'zh-Hant')), [board]);
   const countOf = (t: string | null) => filterDailyBoard(scoped, { type: t, department: null, rank: null }).length;
   const has = (k: DayItemKind) => scoped.filter((p) => p.items.some((i) => i.kind === k)).length;
   const depts = [...new Set(board.map((p) => p.department))].sort(compareDepartment);
@@ -67,7 +68,7 @@ export default function DailyLeaveBoardPage(_: PageProps) {
     <div key={it.id} className="mt-1.5 rounded-xl bg-stone-50 p-2.5 ring-1 ring-stone-200">
       <div className="flex flex-wrap items-center gap-1.5">
         <b className="text-base text-stone-900">{it.types.join('＋')}</b>
-        {!it.types.includes(DAY_KIND_LABEL[it.kind]) && <Badge tone={KIND_TONE[it.kind]}>{DAY_KIND_LABEL[it.kind]}</Badge>}
+        {!it.types.includes(DAY_KIND_LABEL[it.kind]) && !(it.kind === 'LEAVE' && it.types.every((t) => t === OFFICIAL_LABEL)) && <Badge tone={KIND_TONE[it.kind]}>{DAY_KIND_LABEL[it.kind]}</Badge>}
         {it.pending && <Badge tone="red">待核定</Badge>}
       </div>
       {dayItemSpan(it) && <div className="mt-0.5 text-sm font-semibold text-stone-800">{dayItemSpan(it)}</div>}
@@ -96,18 +97,19 @@ export default function DailyLeaveBoardPage(_: PageProps) {
         </div>
         <div className="mt-3 text-sm font-bold text-stone-700">假別</div>
         <div className="mt-1 flex flex-wrap gap-2" role="group" aria-label="假別篩選">
-          {chip(null, '全部')}{types.map((t) => chip(t, t))}{chip(IN_CAMP, IN_CAMP)}
+          {chip(null, '全部')}{chip(ON_LEAVE, ON_LEAVE)}{chip(OFFICIAL_LABEL, OFFICIAL_LABEL)}{types.map((t) => chip(t, t))}{chip(IN_CAMP, IN_CAMP)}
         </div>
       </Card>
 
       {failed && <Notice tone="red">有資料沒讀到，名單可能不完整，請重新整理再看。</Notice>}
       {loading ? <Card>讀取全連假況中…</Card> : (
         <>
-          <div className="grid grid-cols-4 gap-2 text-center" data-testid="daily-counts">
-            {([['休假', has('LEAVE')], ['離營', has('DEPART')], ['收假', has('RETURN')], ['沒請假', countOf(IN_CAMP)]] as const).map(([l, n]) => (
-              <div key={l} className="rounded-2xl bg-white p-2 ring-1 ring-stone-200"><div className="text-xl font-black text-stone-900">{n}</div><div className="text-xs font-bold text-stone-600">{l}</div></div>
+          <div className="grid grid-cols-5 gap-1.5 text-center" data-testid="daily-counts">
+            {([['休假', countOf(ON_LEAVE)], [OFFICIAL_LABEL, countOf(OFFICIAL_LABEL)], ['離營', has('DEPART')], ['收假', has('RETURN')], ['沒請假', countOf(IN_CAMP)]] as const).map(([l, n]) => (
+              <div key={l} className="rounded-2xl bg-white px-1 py-2 ring-1 ring-stone-200"><div className="text-xl font-black text-stone-900">{n}</div><div className="text-xs font-bold text-stone-600">{l}</div></div>
             ))}
           </div>
+          <Button variant="secondary" className="w-full py-3 text-base" onClick={() => go('away')}><ListChecks size={18} />看本週休假、洽公名冊</Button>
           <Button className="w-full py-3 text-base" onClick={copy} disabled={failed} data-testid="daily-copy">
             {copied ? <><Check size={18} />已複製</> : <><ClipboardCopy size={18} />複製這份名單（{shown.length} 人）</>}
           </Button>

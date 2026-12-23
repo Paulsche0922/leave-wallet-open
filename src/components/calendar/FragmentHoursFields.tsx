@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { CheckCircle2, Clock, XCircle } from 'lucide-react';
-import { DAY_LEAVE_TYPE_KEYS, LEAVE_TYPES } from '../../constants/leaveTypes';
+import { usesFragmentPool, DAY_LEAVE_TYPE_KEYS, LEAVE_TYPES } from '../../constants/leaveTypes';
 import type { Gender, LeaveType, ServiceType, YMD } from '../../types/models';
 import type { FragmentBatchEval, FragmentDayPlan } from '../../utils/fragmentBatchEngine';
 import { isEventLeave } from '../../utils/eventLeaveEngine';
@@ -14,8 +14,8 @@ import LeaveTypeChips from '../leave/LeaveTypeChips';
 import { Input } from '../ui';
 
 const SELECTABLE = DAY_LEAVE_TYPE_KEYS.filter((k) => k !== 'TRAINING_END');
-const HOUR_PRESETS = Array.from({ length: 16 }, (_, i) => (i + 1) / 2); // 0.5～8 小時，每半小時一格
-const TIME_PRESETS = ['07:30', '08:00', '10:00', '13:30', '15:00', '15:30', '16:00', '16:30', '17:00', '17:30', '18:00'] as const;
+const HOUR_PRESETS = [...Array.from({ length: 16 }, (_, i) => (i + 1) / 2), 10]; // 0.5～8 小時每半小時一格，另加 10 小時
+const TIME_PRESETS = ['07:30', '08:00', '10:00', '13:30', '14:00', '14:30', '15:00', '15:30', '16:00', '16:30', '17:00', '17:30', '18:00'] as const;
 const WEEK_HEAD = ['日', '一', '二', '三', '四', '五', '六'];
 const md = (d: YMD) => `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}`;
 const chip = (on: boolean) => `min-h-[40px] rounded-lg px-2.5 text-xs font-bold ring-1 ${on ? 'bg-brand-700 text-white ring-brand-700' : 'bg-white text-stone-700 ring-stone-300'}`;
@@ -73,11 +73,11 @@ export default function FragmentHoursFields(p: FragmentHoursFieldsProps) {
         </div>
       </div>
       <div>
-        <div className="mb-1 text-xs font-black text-stone-700">請幾小時（點一格；0.5～3.5 小時進零碎池、4～7.5 小時扣 0.5 日、8 小時扣 1 日）</div>
+        <div className="mb-1 text-xs font-black text-stone-700">{usesFragmentPool(pl.leaveType) ? '請幾小時（點一格；0.5～3.5 小時進零碎池、4～7.5 小時扣 0.5 日、8 小時扣 1 日、10 小時＝1 日＋2 小時進零碎池）' : '請幾小時（點一格；公假只記時數，不扣假、不進零碎池）'}</div>
         <div className="grid grid-cols-4 gap-1" data-testid="hours-presets">
           {HOUR_PRESETS.map((h) => (
             <button key={h} type="button" className={`${chip(pl.hours === h)} min-h-[44px]`} onClick={() => set({ hours: h })}>
-              {h}h<span className="block text-[10px] font-semibold opacity-70">{h < 4 ? '零碎池' : h < 8 ? '扣 0.5 日' : '扣 1 日'}</span>
+              {h}h<span className="block text-[10px] font-semibold opacity-70">{!usesFragmentPool(pl.leaveType) ? (h < 4 ? '記時數' : h < 8 ? '記 0.5 日' : h === 8 ? '記 1 日' : `1 日＋${h - 8}h`) : h < 4 ? '零碎池' : h < 8 ? '扣 0.5 日' : h === 8 ? '扣 1 日' : `1 日＋${h - 8}h`}</span>
             </button>
           ))}
         </div>

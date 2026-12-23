@@ -31,7 +31,7 @@ export default function HomeLauncher({
   return (
     <div className="space-y-3">
       {newsCount > 0 && (
-        <button type="button" onClick={() => go('wallet')} data-testid="home-news-banner"
+        <button type="button" onClick={() => go('news')} data-testid="home-news-banner"
           className="flex w-full items-center gap-2.5 rounded-2xl bg-red-600 px-4 py-3 text-left text-white shadow-md active:scale-[0.99]">
           <span className="relative">
             <Bell size={22} />

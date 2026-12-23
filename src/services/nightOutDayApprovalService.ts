@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { collection, doc, getDoc, onSnapshot, query, serverTimestamp, setDoc, where, type Firestore } from 'firebase/firestore';
+import { collection, doc, getDoc, query, serverTimestamp, setDoc, where, type Firestore } from 'firebase/firestore';
+import { onSnapshot } from './syncedSnapshot';
 import { db } from '../config/firebase';
 import type { YMD } from '../types/models';
 import type { DutyNightOutSetterLabel } from '../utils/nightOutEligibilityEngine';
@@ -11,7 +12,7 @@ import { C } from './collections';
  * 每日外散宿名單核定（lw_nightout_day_approvals/{date}）：
  * 值星官／值星班長／假參設定好當日勤務禁止 → 「呈報連長」(PENDING) → 連長（或代理管理者）核定 (APPROVED) 後，
  * 其他人當晚才可外散／外宿。核定後值星／假參再異動只標記 changedAfterApproval，不收回已放行的人。
- * 連長（或代理管理者）可退回呈報、也可收回已核定的名單 (RETURNED)：當晚恢復「未核定」，改好再呈報或直接重新核定。
+ * 連長（或代理管理者）可退回呈報、也可收回已核定的名單 (RETURNED)：當晚恢復「未核定」，要等值星／假參重新呈報才能再核定。
  */
 export interface NightOutDayApproval {
   date: YMD;

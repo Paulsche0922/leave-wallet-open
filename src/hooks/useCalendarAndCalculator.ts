@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react';
-import { collection, doc, onSnapshot, query, where } from 'firebase/firestore';
+import { collection, doc, query, where } from 'firebase/firestore';
+import { onSnapshot } from '../services/syncedSnapshot';
 import { db } from '../config/firebase';
 import { C } from '../services/collections';
 import type {
   LeaveRecord, ManningRulesConfig, PersonSeniorityRecord, PublicCalendarEntry,
   PublicRosterEntry, SeniorityCorrectionRequest, UnitTask,
 } from '../types/models';
+import type { PublicAway } from '../utils/awayRoster';
 import { useCollectionData } from './useLedger';
 import { seniorityRequestId } from '../services/seniorityRequestService';
 
@@ -104,6 +106,10 @@ export const usePublicCalendar = (enabled: boolean) =>
     enabled,
     (id, d) => ({ entryId: id, ...d }) as unknown as PublicCalendarEntry,
   );
+
+/** 全體看的休假／洽公名冊：只有誰、哪幾天、幾天，不含假別與事由 */
+export const usePublicAway = (enabled: boolean) =>
+  useCollectionData<PublicAway>(C.publicAway, enabled, (id, d) => ({ id, ...d }) as unknown as PublicAway);
 
 /** 全連公開任務行事曆項目 */
 export const useUnitTasks = (enabled: boolean) =>

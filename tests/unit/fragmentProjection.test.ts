@@ -18,8 +18,12 @@ describe('projectUnsettledFragmentDays 零碎假每滿 4 小時先預扣 0.5 日
     expect(projectUnsettledFragmentDays({ personId: 'p1', year: 2026, uptoYearMonth: '2026-12', records, settlements }))
       .toEqual({ PERSONAL: 0.5 });
   });
-  it('待審與整日假不算', () => {
-    const records = [rec('2026-12-01T08:00', 8, { status: 'PENDING' } as Partial<LeaveRecord>), rec('2026-12-02T08:00', 8, { days: 1 })];
+  it('待審與純整日假不算', () => {
+    const records = [rec('2026-12-01T08:00', 8, { status: 'PENDING' } as Partial<LeaveRecord>), rec('2026-12-02T08:00', 0, { days: 1 })];
     expect(projectUnsettledFragmentDays({ personId: 'p1', year: 2026, uptoYearMonth: '2026-12', records, settlements: [] })).toEqual({});
+  });
+  it('10 小時＝1 日＋2 小時：2 小時進零碎池（與月結一致）', () => {
+    const records = [rec('2026-12-02T07:30', 2, { days: 1 }), rec('2026-12-03T08:00', 2)];
+    expect(projectUnsettledFragmentDays({ personId: 'p1', year: 2026, uptoYearMonth: '2026-12', records, settlements: [] })).toEqual({ PERSONAL: 0.5 });
   });
 });

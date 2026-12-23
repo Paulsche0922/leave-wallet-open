@@ -1021,7 +1021,7 @@ await step('Phase 3：請假外散宿、結訓假吃假、7.0日營長批示兩�
 
   // 3. 假參初審（>= 7.0 日必勾營部簽呈檢核）＋ 連長越級直批與兩段式「同意轉呈 ➔ 奉營長批示准假」
   const hrRev = await login('0911000004', '#/review');
-  await hrRev.getByRole('tab', { name: /請假／結訓假/ }).click();
+  await hrRev.getByRole('tab', { name: /待初審／直批/ }).click();
   const hrSec = hrRev.getByTestId('leave-request-review-section');
   await hrSec.waitFor();
   const marriageCard = hrSec.locator('li').filter({ hasText: '婚假（5 日）' }).filter({ hasText: '連續離營 7日' });
@@ -1056,11 +1056,14 @@ await step('Phase 3：請假外散宿、結訓假吃假、7.0日營長批示兩�
   await cmdRev.getByText(/已公告|核定並公告完成/).waitFor();
 
   // 切至請假／結訓假審核：越級直批結訓假與兩筆零碎公假，並對 7 日婚假執行兩段鎖
-  await cmdRev.getByRole('tab', { name: /請假／結訓假/ }).click();
-  while ((await cmdRev.getByRole('button', { name: /⚡連長越級直批/ }).count()) > 0) {
-    await cmdRev.getByRole('button', { name: /⚡連長越級直批/ }).first().click();
+  // 假參還沒看過的請假單在「待初審／直批」（連長可直批）；假參看過的在「待複審」
+  await cmdRev.getByRole('tab', { name: /待初審／直批/ }).click();
+  const cmdHrSec = cmdRev.getByTestId('leave-request-review-section');
+  while ((await cmdHrSec.getByRole('button', { name: /⚡連長越級直批/ }).count()) > 0) {
+    await cmdHrSec.getByRole('button', { name: /⚡連長越級直批/ }).first().click();
     await cmdRev.getByText(/⚡連長越級直批核准/).waitFor();
   }
+  await cmdRev.getByRole('tab', { name: /待複審/ }).click();
   // 第一段：同意轉呈營長批示
   await cmdRev.getByRole('button', { name: '第一段：同意轉呈營長批示' }).click();
   await cmdRev.getByText(/第一段完成：已同意轉呈營長批示/).waitFor();
@@ -1448,7 +1451,7 @@ await step('正式版獨立專案驗證：空白資料庫首次連長啟用、�
 
   await prodPage.getByRole('heading', { name: '連長首位開通' }).waitFor();
   await prodPage.getByLabel('姓名').fill('陳建國');
-  await prodPage.getByLabel('階級').selectOption('上尉');
+  await prodPage.getByRole('radio', { name: '上尉' }).click();
   await prodPage.getByRole('radio', { name: '連部組' }).click(); await prodPage.getByRole('radio', { name: /志願役/ }).click();
   await prodPage.getByLabel('預計退伍日').fill('2030-06-30');
   await prodPage.getByRole('button', { name: '送出開通' }).click();

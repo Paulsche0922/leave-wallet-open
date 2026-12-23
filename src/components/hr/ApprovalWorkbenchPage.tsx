@@ -4,22 +4,22 @@ import { Check, CheckCheck, ShieldAlert, SlidersHorizontal, XCircle, Zap } from 
 import type { PageProps } from '../../App';
 import { db } from '../../config/firebase';
 import { useAllSeniorityRequests } from '../../hooks/useCalendarAndCalculator';
-import { useAllHistoryProposals, useAllLeaveRecords, useAllPunishments, useAllSchedules, usePersonnelList, useRollcallSyncList } from '../../hooks/useLedger';
+import { personName, useAllHistoryProposals, useAllLeaveRecords, useAllPunishments, useAllSchedules, usePersonnelList, useRollcallSyncList } from '../../hooks/useLedger';
 import { useAllLeaveRequests, useAllSwapRequests } from '../../hooks/usePhase3Data';
-import { setCommanderDelegating } from '../../services/adminService';
 import { useDateDutyNightOutBans, useUpcomingPendingDutyBans } from '../../services/nightOutPolicyService';
 import { useUpcomingNightOutDayApprovals } from '../../services/nightOutDayApprovalService';
 import { finalApproveWeeklySchedule, passInitialReview, scheduleSyncId } from '../../services/leaveApprovalService';
 import type { StaybehindConflictDecision, WeeklyScheduleEntry } from '../../types/models';
 import { todayTaipei } from '../../utils/taipeiTime';
 import { Button, Card, Notice, Sheet } from '../ui';
+import DelegationCard from './DelegationCard';
 import RejectChooser, { rejectButtonLabel } from './RejectChooser';
 import { useSavingsOrderIssues } from '../../hooks/useSavingsOrderIssues';
 import { verifySchedule } from '../../services/walletVerifyService';
 import { useScheduleAuthors } from '../../services/weeklyScheduleService';
 import ReviewLaneTiles, { type ReviewLane } from './ReviewLaneTiles';
 import CommanderScheduleAdjustSheet from './CommanderScheduleAdjustSheet';
-import LeaveRequestReviewSection from './LeaveRequestReviewSection';
+import LeaveRequestReviewSection, { leaveRequestStage } from './LeaveRequestReviewSection';
 import FinalBatchGroups from './FinalBatchGroups';
 import BatchRejectChooser from './BatchRejectChooser';
 import MiniBtn from './MiniBtn';
@@ -34,9 +34,9 @@ import NightOutBanReviewCard from '../nightout/NightOutBanReviewCard';
 import AbsenceRequestBanner from '../hub/AbsenceRequestBanner';
 import EarlyReleaseBanner from '../hub/EarlyReleaseBanner';
 import NightOutDayApprovalCard from '../nightout/NightOutDayApprovalCard';
+import DutyRangeReviewCard from '../duty/DutyRangeReviewCard'; import { groupPending } from '../../utils/dutyRange';
 import NightOutDirectiveReviewCard from '../nightout/NightOutDirectiveReviewCard';
-import ActivityNoticesCard from '../hub/ActivityNoticesCard';
-import { filterUnreadActivity, markActivitySeen, readActivitySeen, useAllActivityNotices } from '../../services/activityNoticeService';
+import ActivityNoticesDetails from './ActivityNoticesDetails';
 
 type Lane = ReviewLane;
 
@@ -47,7 +47,7 @@ export default function ApprovalWorkbenchPage({ session }: PageProps) {
   const isMgr = role === 'manager';
   const delegating = session.config.commanderDelegating;
   const canFinal = isCmd || (isMgr && delegating);
-  const today = todayTaipei();
+  const today = todayTaipei(); const myName = session.person ? personName(session.person) : '';
   const authors = useScheduleAuthors(true);
 
   const list = usePersonnelList(true);
@@ -62,13 +62,9 @@ export default function ApprovalWorkbenchPage({ session }: PageProps) {
   const upcomingDayApprovals = useUpcomingNightOutDayApprovals(today, true);
   const upcomingPendingBans = useUpcomingPendingDutyBans(today, true);
   const todayDutyBans = useDateDutyNightOutBans(today, true);
-  const activityNotices = useAllActivityNotices(true);
-  const [activitySeen, setActivitySeen] = useState(() => readActivitySeen(uid));
-  const activityUnread = filterUnreadActivity(activityNotices, uid, activitySeen).length;
-  const dayApprovalDates = useMemo(() => {
-    // 已核定、已退回的也列出來，連長才能收回或重新核定
+  const dayApprovalDates = useMemo(() => { /* 已核定的也列出來，連長才能收回；已退回的由卡片自己隱藏，等重新呈報 */
     const dates = new Set(upcomingDayApprovals.list.map((a) => a.date));
-    for (const b of upcomingPendingBans) dates.add(b.date);
+    for (const g of groupPending(upcomingPendingBans)) if (g.dates.length === 1) dates.add(g.dates[0]); // 期間申請走上面的整段卡片
     if (todayDutyBans.bans.length > 0) dates.add(today);
     return [...dates].sort();
   }, [upcomingDayApprovals.list, upcomingPendingBans, todayDutyBans.bans.length, today]);
@@ -110,9 +106,17 @@ export default function ApprovalWorkbenchPage({ session }: PageProps) {
     () => seniorityReqs.data.filter((r) => r.status === 'PENDING_HR' || r.status === 'PENDING_COMMANDER').length,
     [seniorityReqs.data],
   );
-  const pendingLeaveReqCount = useMemo(
-    () => leaveReqs.data.filter((r) => r.status === 'PENDING_HR' || r.status === 'PENDING_COMMANDER' || r.status === 'AWAITING_BATTALION').length,
-    [leaveReqs.data],
+  const reqHr = leaveReqs.data.filter((r) => leaveRequestStage(r) === 'hr').length;
+  const reqCmd = leaveReqs.data.filter((r) => leaveRequestStage(r) === 'cmd').length;
+  // 其他也在等連長准的：換班、年資修正、補登（各有自己的方塊，待複審匣放捷徑）
+  const otherCmd = [
+    { lane: 'swaps' as Lane, label: '換班／換假', n: swapReqs.data.filter((s) => s.status === 'PENDING_COMMANDER').length },
+    { lane: 'seniority' as Lane, label: '年資修正', n: seniorityReqs.data.filter((r) => r.status === 'PENDING_COMMANDER').length },
+    { lane: 'backfill' as Lane, label: '補登已休假', n: proposals.data.filter((p) => p.status === 'PENDING').length },
+  ].filter((x) => x.n > 0);
+  const leaveSection = (stage: 'hr' | 'cmd') => (
+    <LeaveRequestReviewSection stage={stage} requests={leaveReqs.data} personMap={personMap} records={records.data} schedules={schedules.data}
+      punishments={punishments.data} syncMap={syncMap} actor={{ uid, role }} commanderDelegating={delegating} busy={busy} run={run} orderIssues={orderIssues} />
   );
   const pendingSwapCount = useMemo(
     () => swapReqs.data.filter((s) => s.status === 'PENDING_HR' || s.status === 'PENDING_COMMANDER').length,
@@ -178,47 +182,32 @@ export default function ApprovalWorkbenchPage({ session }: PageProps) {
 
   return (
     <div className="space-y-3">
-      <ReviewLaneTiles lane={lane} onChange={setLane} counts={{ initial: initialList.length, final: finalList.length, requests: pendingLeaveReqCount, swaps: pendingSwapCount, seniority: pendingSeniorityCount, synced: 0, backfill: proposals.data.filter((p) => p.status === 'PENDING').length }} />
+      <ReviewLaneTiles lane={lane} onChange={setLane} counts={{ initial: initialList.length + reqHr, final: finalList.length + reqCmd, swaps: pendingSwapCount, seniority: pendingSeniorityCount, synced: 0, backfill: proposals.data.filter((p) => p.status === 'PENDING').length }} />
       <AbsenceRequestBanner role={role} uid={uid} />
       <EarlyReleaseBanner reviewOnly canApprove={canFinal} uid={uid} />
       <NightOutBanReviewCard today={today} actorUid={uid} hideWhenEmpty readOnly={!isCmd} />
       <NightOutDirectiveReviewCard today={today} actorUid={uid} readOnly={!isCmd} />
+      <DutyRangeReviewCard today={today} actorUid={uid} isCmd={isCmd} myName={myName} />
       <AdvanceOffsetReviewCard actorUid={uid} canDecide={canFinal} />
       {dayApprovalDates.map((d) => (
         <NightOutDayApprovalCard
           key={d}
           date={d}
           banCount={d === today ? todayDutyBans.bans.length : undefined}
-          setterLabel={null}
-          canApprove={isCmd || role === 'manager'}
-          canDecideBanRequests={isCmd}
-          showBanDetails
-          actorUid={uid}
-          myName=""
+          setterLabel={null} canApprove={isCmd || role === 'manager'} canDecideBanRequests={isCmd}
+          hideUnsubmitted={isCmd || role === 'manager'}
+          showBanDetails actorUid={uid} myName={myName}
           myPersonId={session.person?.personId}
         />
       ))}
       {(isCmd || role === 'hr') && <OverdueAutoFillCard actor={{ uid, role }} commanderDelegating={delegating} today={today} rules={session.rules}
         people={list.data} schedules={schedules.data} records={records.data} punishments={punishments.data} syncDocs={syncDocs.data} />}
-      {(activityNotices.length > 0) && (
-        <details open={activityUnread > 0} className="rounded-2xl bg-white p-3 shadow-sm ring-1 ring-stone-200">
-          <summary className="flex min-h-[44px] cursor-pointer list-none items-center justify-between text-sm font-black text-stone-800">
-            <span>🔔 連隊異動通知（人員／刪除／變更／核准）</span>
-            <span className={`rounded-full px-2 py-0.5 text-xs font-black ${activityUnread > 0 ? 'bg-red-600 text-white' : 'bg-stone-100 text-stone-600'}`}>
-              {activityUnread > 0 ? `未讀 ${activityUnread}` : `${activityNotices.length} 筆`}
-            </span>
-          </summary>
-          <div className="mt-2">
-            <ActivityNoticesCard bare notices={activityNotices} uid={uid} unreadCount={activityUnread} onMarkRead={() => { markActivitySeen(uid); setActivitySeen(Date.now()); }} />
-          </div>
-        </details>
-      )}
-
+      <ActivityNoticesDetails uid={uid} />
       {msg && <Notice tone={msg.tone}>{msg.text}</Notice>}
 
-
       {lane === 'initial' && (
-        <Card title={`初審工作台（${initialList.length} 筆）`}>
+        <>
+        <Card title={`週表・假參還沒看過（${initialList.length} 筆）`}>
           <FinalBatchGroups list={initialList} canFinal busy={busy} testPrefix="initial" emptyText="目前無待初審單據" approveLabel="整批初審通過" blocked={blockedInitial}
             authorOf={(e) => authors.get(e.id)} canReject={(e) => !!rejectButtonLabel({ kind: 'S', s: e }, isCmd)}
             onApproveGroup={(es) => passMany(es.filter((e) => !blockedInitial(e)))} onRejectGroup={setBatchReject}
@@ -248,11 +237,24 @@ export default function ApprovalWorkbenchPage({ session }: PageProps) {
               </li>
             )} />
         </Card>
+        {leaveSection('hr')}
+        </>
       )}
 
       {lane === 'final' && (
+        <>
+        {otherCmd.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 rounded-2xl bg-amber-50 p-3 text-sm font-bold text-amber-900 ring-1 ring-amber-200" data-testid="final-other-lanes">
+            也在等連長准：
+            {otherCmd.map((x) => (
+              <button key={x.lane} type="button" onClick={() => setLane(x.lane)} className="min-h-[44px] rounded-xl bg-white px-3 font-black ring-1 ring-amber-300">
+                {x.label} {x.n} 筆 ›
+              </button>
+            ))}
+          </div>
+        )}
         <Card
-          title={`待連長核定／複審准假匣（${finalList.length} 筆）`}
+          title={`週表・假參看過，等連長准假（${finalList.length} 筆）`}
           right={canFinal && finalList.length >= 1 && (
             <Button disabled={busy} onClick={() => approveMany(finalList)}>
               <CheckCheck size={16} />整批核定並公告
@@ -292,22 +294,8 @@ export default function ApprovalWorkbenchPage({ session }: PageProps) {
             </li>
           )} />
         </Card>
-      )}
-
-      {lane === 'requests' && (
-        <LeaveRequestReviewSection
-          requests={leaveReqs.data}
-          personMap={personMap}
-          records={records.data}
-          schedules={schedules.data}
-          punishments={punishments.data}
-          syncMap={syncMap}
-          actor={{ uid, role }}
-          commanderDelegating={delegating}
-          busy={busy}
-          run={run}
-          orderIssues={orderIssues}
-        />
+        {leaveSection('cmd')}
+        </>
       )}
 
       {lane === 'swaps' && (
@@ -342,30 +330,7 @@ export default function ApprovalWorkbenchPage({ session }: PageProps) {
         punishments={adjustTarget ? punishments.data.filter((p) => p.personId === adjustTarget.personId) : []}
         existingRecords={records.data} existingSync={adjustTarget ? (syncMap.get(scheduleSyncId(adjustTarget.id)) ?? null) : null} today={today} />
 
-      <Card title="權責與代理複審管制">
-        {isCmd ? (
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-sm text-stone-700">
-              連長公出／休假不在營時，可開放<b>管理者（副連長／輔導長）</b>代理複審准假（仍鎖死處罰權、角色權限與離退核定權）。
-            </div>
-            <Button variant={delegating ? 'danger' : 'secondary'} disabled={busy}
-              onClick={() => run(async () => {
-                await setCommanderDelegating(db, uid, !delegating, session.config);
-                return !delegating ? '已開啟「管理者代理複審准假」授權' : '已關閉管理者代理複審授權';
-              })}>
-              {delegating ? '關閉管理者代理複審' : '開放管理者代理複審'}
-            </Button>
-          </div>
-        ) : isMgr ? (
-          <Notice tone={delegating ? 'green' : 'stone'} title={delegating ? '✓ 連長已開放代理複審模式' : '代理複審未開啟'}>
-            {delegating
-              ? '您目前可代為最終複審核准「已通過初審」且 ≤ 6.5 日之週表、假單與換假（≥ 7.0 日第二段准假、越級直批、處罰與離退核定仍屬連長唯一權限）。'
-              : '目前僅連長可最終複審准假；您可執行初審檢視與一鍵剔退。'}
-          </Notice>
-        ) : (
-          <Notice tone="blue">您具備初審檢視與<b>一鍵剔退（退回補正）</b>權限；最終複審准假由連長（或授權代理之管理者）決行。</Notice>
-        )}
-      </Card>
+      <DelegationCard isCmd={isCmd} isMgr={isMgr} delegating={delegating} uid={uid} config={session.config} busy={busy} run={run} />
       <Sheet open={batchReject !== null} title={batchReject ? `整批退回（${batchReject.length} 人）` : ''} onClose={() => setBatchReject(null)}>
         {batchReject && (
           <BatchRejectChooser entries={batchReject} isCmd={isCmd} onCancel={() => setBatchReject(null)}

@@ -1,10 +1,13 @@
+import { isHourlyAway } from '../../utils/hourlyAway';
 import { useMemo, useState } from 'react';
 import {
   AlertTriangle, Ban, ChevronLeft, ChevronRight, Clock, Flag, Palmtree,
-  Plus, Shield, Trash2,
+  Plus, Shield,
 } from 'lucide-react';
 import { db } from '../../config/firebase';
 import { removeUnitTask, upsertUnitTask } from '../../services/unitCalendarService';
+import { TASK_CAT_LABELS } from '../../utils/unitTaskOverlap';
+import RangePickCalendar from './RangePickCalendar'; import MonthTaskList from './MonthTaskList';
 import type { LeaveRecord, LeaveRequest, Punishment, UnitTask, WeeklyScheduleEntry, YMD } from '../../types/models';
 import { daysInMonth } from '../../utils/comfortLeaveEngine';
 import { inferRecordLeaveDates } from '../../utils/dailyLeaveAllocator';
@@ -43,12 +46,6 @@ export interface UnitMonthCalendarProps {
 }
 
 const DOW_HEADERS = ['日', '一', '二', '三', '四', '五', '六'];
-const TASK_CAT_LABELS: Record<UnitTask['category'], string> = {
-  TRAINING: '戰備訓練',
-  MAINTENANCE: '裝備保養',
-  INSPECTION: '督導整備',
-  DUTY: '專案勤務',
-};
 
 /**
  * 統一月行事曆入口［月表］：
@@ -67,6 +64,7 @@ export default function UnitMonthCalendar({
   const [tStart, setTStart] = useState<YMD>(today);
   const [tEnd, setTEnd] = useState<YMD>(today);
   const [tNote, setTNote] = useState('');
+  const [editId, setEditId] = useState<string | undefined>(undefined);
   const [taskErr, setTaskErr] = useState<string | null>(null);
 
   const ymPrefix = `${year}-${String(month).padStart(2, '0')}`;
@@ -105,7 +103,7 @@ export default function UnitMonthCalendar({
       if (rq.status === 'REJECTED_BY_HR' || rq.status === 'CANCELLED') continue;
       if (dateInRange(ymd, rq.startDate, rq.endDate)) {
         // 零碎時數（只請幾小時、未滿 1 日）不算整天休假，另標「零碎 Xh」
-        if (rq.status === 'APPROVED' && rq.fractionalHours > 0 && rq.days === 0) return { kind: 'FRAG', hours: rq.fractionalHours };
+        if (rq.status === 'APPROVED' && isHourlyAway(rq)) return { kind: 'FRAG', hours: rq.days === 0 ? rq.fractionalHours : Math.round((Date.parse(rq.endAt) - Date.parse(rq.startAt)) / 1_800_000) / 2 };
         return { kind: rq.status === 'APPROVED' ? 'LEAVE' : 'PENDING' };
       }
     }
@@ -124,13 +122,19 @@ export default function UnitMonthCalendar({
   const saveTask = async () => {
     setTaskErr(null);
     try {
-      await upsertUnitTask(db, { title: tTitle, category: tCat, startDate: tStart, endDate: tEnd, note: tNote }, actorUid);
+      await upsertUnitTask(db, { id: editId, title: tTitle, category: tCat, startDate: tStart, endDate: tEnd, note: tNote }, actorUid);
       setTaskSheet(false);
       setTTitle('');
       setTNote('');
     } catch (e) {
       setTaskErr((e as Error).message);
     }
+  };
+
+  /** 開任務視窗：有帶任務＝修改原本那筆，沒帶＝新增 */
+  const openTask = (t: UnitTask | null) => {
+    setEditId(t?.id); setTTitle(t?.title ?? ''); setTCat(t?.category ?? 'MAINTENANCE'); setTNote(t?.note ?? '');
+    setTStart(t?.startDate ?? firstYmd); setTEnd(t?.endDate ?? firstYmd); setTaskErr(null); setTaskSheet(true);
   };
 
   const rangeLo = pickStart && pickEnd ? (pickStart <= pickEnd ? pickStart : pickEnd) : pickStart;
@@ -151,28 +155,13 @@ export default function UnitMonthCalendar({
           </div>
 
           {canManageTasks && (
-            <Button variant="secondary" className="!px-2.5 !py-1.5 !text-xs" onClick={() => { setTStart(firstYmd); setTEnd(firstYmd); setTaskSheet(true); }}>
+            <Button variant="secondary" className="!px-2.5 !py-1.5 !text-xs" onClick={() => openTask(null)}>
               <Plus size={14} />公開任務
             </Button>
           )}
         </div>
 
-        {monthTasks.length > 0 && (
-          <div className="mt-2.5 flex flex-wrap items-center gap-1.5 rounded-xl bg-sky-50/70 p-2 text-xs ring-1 ring-sky-200" data-testid="month-public-tasks">
-            <span className="inline-flex items-center gap-1 font-bold text-sky-900"><Flag size={13} />本月公開任務：</span>
-            {monthTasks.map((t) => (
-              <span key={t.id} className="inline-flex items-center gap-1 rounded-full bg-white px-2 py-0.5 font-semibold text-sky-900 ring-1 ring-sky-200">
-                [{TASK_CAT_LABELS[t.category]}] {t.title}（{t.startDate.slice(5)}～{t.endDate.slice(5)}）
-                {canManageTasks && (
-                  <button type="button" aria-label={`刪除任務 ${t.title}`} className="text-stone-400 hover:text-red-600"
-                    onClick={() => removeUnitTask(db, t.id)}>
-                    <Trash2 size={11} />
-                  </button>
-                )}
-              </span>
-            ))}
-          </div>
-        )}
+        <MonthTaskList tasks={monthTasks} canManage={canManageTasks} onEdit={openTask} onRemove={(id) => removeUnitTask(db, id)} />
 
         <p className="mt-2 text-[11px] font-medium text-stone-600" data-testid="month-selection-hint">
           {selectionHint}
@@ -282,7 +271,7 @@ export default function UnitMonthCalendar({
         </div>
       </Card>
 
-      <Sheet open={taskSheet} title="新增全連公開任務" onClose={() => setTaskSheet(false)}>
+      <Sheet open={taskSheet} title={editId ? '修改公開任務' : '新增全連公開任務'} onClose={() => setTaskSheet(false)}>
         <div className="space-y-3">
           <Notice tone="blue">公開任務將顯示於全連共用月表與週表；<b>嚴禁輸入真實國軍番號或機敏駐地座標</b>。</Notice>
           <Field label="任務名稱（公開顯示）">
@@ -293,15 +282,12 @@ export default function UnitMonthCalendar({
               {Object.entries(TASK_CAT_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
             </Select>
           </Field>
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-            <Field label="起日"><Input aria-label="公開任務起日" type="date" value={tStart} onChange={(e) => setTStart(e.target.value)} /></Field>
-            <Field label="迄日"><Input aria-label="公開任務迄日" type="date" value={tEnd} onChange={(e) => setTEnd(e.target.value)} /></Field>
-          </div>
+          {taskSheet && <RangePickCalendar label="任務日期" start={tStart} end={tEnd} onChange={(s, e) => { setTStart(s); setTEnd(e); }} />}
           <Field label="補充說明（選填）">
             <Input aria-label="公開任務說明" value={tNote} onChange={(e) => setTNote(e.target.value)} placeholder="例：全連按排組實施三級保養" />
           </Field>
           {taskErr && <Notice tone="red">{taskErr}</Notice>}
-          <Button className="w-full" onClick={saveTask}>儲存公開任務</Button>
+          <Button className="w-full" onClick={saveTask}>{editId ? '儲存修改' : '儲存公開任務'}</Button>
         </div>
       </Sheet>
     </div>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildDailyBoard, filterDailyBoard, formatDailyBoard, IN_CAMP, type DailyBoardInput } from '../../src/utils/dailyLeaveBoard';
+import { buildDailyBoard, filterDailyBoard, formatDailyBoard, IN_CAMP, ON_LEAVE, type DailyBoardInput } from '../../src/utils/dailyLeaveBoard';
 
 const person = (id: string, rank: string, rankTier: string, department: string, x: object = {}) => ({
   personId: id, employmentStatus: 'ACTIVE', approvalStatus: 'APPROVED', submittedProfile: { name: id, rank, rankTier, department },
@@ -45,6 +45,12 @@ describe('每日假況總表', () => {
     expect(of(at('2027-01-09', { schedules: [sched('S1', '甲', { staybehindCancelledDates: { '2027-01-09': 'SB' } })] }), '甲').items).toEqual([]);
     const night = [{ id: 'N', personId: '丁', leaveType: 'NIGHT_STAY', startAt: '2027-01-08T18:00:00+08:00', endAt: '2027-01-09T07:30:00+08:00', days: 0, status: 'APPROVED', sourceScheduleId: null }];
     expect(of(at('2027-01-08', { records: night }), '丁').items).toMatchObject([{ kind: 'NIGHT', types: ['外宿'] }]);
+  });
+  it('休假（全部）含慰、病、例假、請幾小時；公假改叫洽公、另外算', () => {
+    const b = at('2027-01-08', { requests: [req('R1', '乙'), req('R3', '丁', { leaveType: 'OFFICIAL', status: 'APPROVED' })] });
+    const f = (type: string) => filterDailyBoard(b, { type, department: null, rank: null }).map((p) => p.personId).sort();
+    expect(f(ON_LEAVE)).toEqual(['甲', '乙'].sort());
+    expect(f('洽公')).toEqual(['丁']);
   });
   it('假別、班組、階級可同時篩選；複製文字含事由', () => {
     const b = at('2027-01-08');

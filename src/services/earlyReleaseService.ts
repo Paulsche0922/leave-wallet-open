@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
-import { collection, deleteDoc, doc, onSnapshot, serverTimestamp, setDoc, updateDoc, type Firestore } from 'firebase/firestore';
+import { collection, deleteDoc, doc, serverTimestamp, setDoc, updateDoc, type Firestore } from 'firebase/firestore';
+import { onSnapshot } from './syncedSnapshot';
 import { db } from '../config/firebase';
 import { emitActivityNotice, fmtMd } from './activityNoticeService';
 import { C } from './collections';

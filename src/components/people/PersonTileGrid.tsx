@@ -7,6 +7,10 @@ export interface PersonTile {
   /** 格子下方小字（如：已排、禁足、有外宿） */
   tag?: string;
   disabled?: boolean;
+  /** 灰色（已處理）但還能點；不列入全選 */
+  locked?: boolean;
+  /** 等使用者再點一下確認 */
+  armed?: boolean;
   title?: string;
 }
 
@@ -34,7 +38,7 @@ export default function PersonTileGrid({
   return (
     <div className="space-y-3" data-testid={testId}>
       {[...groups.entries()].sort(([a], [b]) => compareDepartment(a, b)).map(([dept, people]) => {
-        const selectable = people.filter((t) => !t.disabled);
+        const selectable = people.filter((t) => !t.disabled && !t.locked);
         const picked = people.filter((t) => checkedIds.has(t.id)).length;
         const allOn = selectable.length > 0 && selectable.every((t) => checkedIds.has(t.id));
         return (
@@ -55,12 +59,14 @@ export default function PersonTileGrid({
                   <button key={t.id} type="button" data-testid={`${testIdPrefix}${t.id}`} disabled={t.disabled}
                     aria-pressed={on} aria-label={`${ariaPrefix} ${t.rank} ${t.name}`} title={t.title}
                     onClick={() => onToggle(t.id)}
-                    className={`flex min-h-[64px] flex-col items-center justify-center rounded-xl px-1 py-1.5 text-center ring-2 transition ${
-                      t.disabled ? 'cursor-not-allowed bg-stone-200 text-stone-500 ring-transparent'
+                    className={`flex min-h-[64px] touch-manipulation flex-col items-center justify-center rounded-xl px-1 py-1.5 text-center ring-2 transition ${
+                      t.armed ? 'bg-red-600 text-white ring-red-800'
+                        : t.locked ? 'bg-stone-200 text-stone-600 ring-transparent'
+                        : t.disabled ? 'cursor-not-allowed bg-stone-200 text-stone-500 ring-transparent'
                         : on ? 'bg-brand-800 text-white ring-brand-900' : 'bg-white text-stone-900 ring-stone-200'}`}>
-                    <span className={`text-[10px] font-bold ${on ? 'text-brand-100' : 'text-stone-500'}`}>{t.rank}</span>
+                    <span className={`text-[10px] font-bold ${t.armed ? 'text-red-100' : on ? 'text-brand-100' : 'text-stone-500'}`}>{t.rank}</span>
                     <span className="text-sm font-black leading-tight">{t.name}</span>
-                    {tag && <span className={`mt-0.5 text-[10px] font-black ${on ? 'text-white' : t.disabled ? 'text-stone-600' : 'text-amber-700'}`}>{on && t.tag ? `✓ ${t.tag}` : tag}</span>}
+                    {tag && <span className={`mt-0.5 text-[10px] font-black ${on || t.armed ? 'text-white' : t.disabled || t.locked ? 'text-stone-600' : 'text-amber-700'}`}>{on && t.tag ? `✓ ${t.tag}` : tag}</span>}
                   </button>
                 );
               })}

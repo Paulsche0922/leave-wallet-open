@@ -1,8 +1,9 @@
+import { leaveAmountText } from '../../utils/leaveAmountText';
 import { useState } from 'react';
 import { Pencil, Trash2 } from 'lucide-react';
 import TestOrderDelete from '../hr/TestOrderDelete';
 import { db } from '../../config/firebase';
-import { LEAVE_TYPES } from '../../constants/leaveTypes';
+import { usesFragmentPool, LEAVE_TYPES } from '../../constants/leaveTypes';
 import { cancelOwnLeaveRequest } from '../../services/leaveRequestService';
 import type { FractionalSettlement, LeaveRecord, LeaveRequest, LeaveRequestStatus } from '../../types/models';
 import { computeFractionalBreakdown } from '../../utils/leaveQuotaEngine';
@@ -42,7 +43,7 @@ export default function MyLeaveRequestsList({
   const settledKeys = new Set(settlements.map((s) => `${s.yearMonth}_${s.leaveType}`));
   const poolMap = new Map<string, number>();
   for (const r of records) {
-    if (r.status !== 'APPROVED' || (r.fractionalHours ?? 0) <= 0) continue;
+    if (r.status !== 'APPROVED' || !usesFragmentPool(r.leaveType) || (r.fractionalHours ?? 0) <= 0) continue;
     const ym = r.startAt.slice(0, 7);
     if (ym !== curYm || settledKeys.has(`${ym}_${r.leaveType}`)) continue;
     poolMap.set(r.leaveType, Math.round(((poolMap.get(r.leaveType) ?? 0) + (r.fractionalHours ?? 0)) * 2) / 2);
@@ -94,7 +95,7 @@ export default function MyLeaveRequestsList({
                     <span className="font-black text-stone-900">
                       {LEAVE_TYPES[r.leaveType].label}
                       {r.overrideToAdvance && <span className="ml-1 text-xs text-amber-800">（連長改扣預假）</span>}
-                      {r.fractionalHours > 0 ? `・零碎 ${r.fractionalHours} 小時` : r.days > 0 ? `・${r.days} 日` : ''}
+                      {leaveAmountText(r.days, r.fractionalHours) && `・${leaveAmountText(r.days, r.fractionalHours)}`}
                     </span>
                     <div className="flex flex-wrap gap-1">
                       <Badge tone={meta.tone}>{meta.label}</Badge>

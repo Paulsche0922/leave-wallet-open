@@ -16,7 +16,7 @@ const check = (notices: RitualYearNotice[], ritualRelation: 'SELF' | 'SPOUSE' = 
 
 describe('西拉雅族：基本資料可選，歲時祭儀假等公告', () => {
   it('基本資料可以填西拉雅族', () => {
-    expect(validateProfile({ ...emptyProfile(), name: '測試', department: '一排', expectedDischargeDate: '2030-06-30', commissionDate: '2024-07-01', isIndigenous: true, indigenousTribe: '西拉雅族' })).toEqual([]);
+    expect(validateProfile({ ...emptyProfile(), rank: '上兵', name: '測試', department: '一排', expectedDischargeDate: '2030-06-30', commissionDate: '2024-07-01', isIndigenous: true, indigenousTribe: '西拉雅族' })).toEqual([]);
   });
   it('還沒公告西拉雅族祭儀前不能請；假參登錄公告後自動開放；其他族不受影響', () => {
     expect(check([]).errors.join()).toContain('還沒開放');

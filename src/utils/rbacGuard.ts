@@ -67,6 +67,15 @@ export function activeDutyRole(uid: string, duty: DutyRoster | null, nowMs: numb
   return null;
 }
 
+/**
+ * 重設密碼會換一個新帳號，值星名單上還是舊帳號代號；人員代號在名單上就把新帳號一起算進去。
+ */
+export function dutyForAccount(duty: DutyRoster | null, uid: string, personId: string): DutyRoster | null {
+  if (!duty) return null;
+  const add = (uids: string[], pids: string[]) => (!uids.includes(uid) && pids.includes(personId) ? [...uids, uid] : uids);
+  return { ...duty, dutyOfficerUids: add(duty.dutyOfficerUids, duty.dutyOfficerPersonIds), dutyNcoUids: add(duty.dutyNcoUids, duty.dutyNcoPersonIds) };
+}
+
 /** 帳號實際擁有的角色集合：常設角色 ＋（若在值星期間）值星角色 */
 export function effectiveRoles(account: Pick<Account, 'uid' | 'role' | 'disabled'>, duty: DutyRoster | null, nowMs?: number): SixTierRole[] {
   if (account.disabled) return [];

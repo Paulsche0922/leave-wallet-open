@@ -52,10 +52,12 @@ service cloud.firestore {
     }
     function ownsPerson(p) { return live() && acct().personId == p; }
     function myEmailIs(phone) { return request.auth.token.email == phone + '@leave-wallet.invalid'; }
+    // 值星名單同時記帳號與人員代號：重設密碼會換帳號，用人員代號認才不會掉身分（停用的舊帳號過不了 live()）
+    function inDutyList(d, uidKey, pidKey) { return uid() in d.get(uidKey, []) || acct().personId in d.get(pidKey, []); }
     function isOnDuty() {
       let p = /databases/$(database)/documents/lw_duty/current;
       return live() && exists(p) && request.time >= get(p).data.validFrom && request.time <= get(p).data.validUntil
-        && (uid() in get(p).data.dutyOfficerUids || uid() in get(p).data.dutyNcoUids);
+        && (inDutyList(get(p).data, 'dutyOfficerUids', 'dutyOfficerPersonIds') || inDutyList(get(p).data, 'dutyNcoUids', 'dutyNcoPersonIds'));
     }
 
     // ---------- 型別 ----------
@@ -209,6 +211,31 @@ service cloud.firestore {
               || (d.state == 'CANCELLED' && acct().role == 'commander'
                   && getAfter(/databases/$(database)/documents/lw_weekly_schedules/$(entryId)).data.status == 'APPROVED'
                   && getAfter(/databases/$(database)/documents/lw_weekly_schedules/$(entryId)).data.get('staybehindCancelledDates', {}).size() > 0)));
+    }
+
+    // ---------- 休假、洽公公開名冊：全體可看誰、哪幾天、幾天；只分「休假／洽公」，不含假別與事由 ----------
+    // 文件代號＝來源：WS_排休、LR_假單、LH_補登。只能依「已核定、同一人、同一版」的來源寫入；來源還有效時不能刪
+    function awaySource(id) {
+      return id.matches('^WS_.+') ? /databases/$(database)/documents/lw_weekly_schedules/$(id[3:id.size()])
+        : (id.matches('^LR_.+') ? /databases/$(database)/documents/lw_leave_requests/$(id[3:id.size()])
+          : /databases/$(database)/documents/lw_leave_history/$(id[3:id.size()]));
+    }
+    function awayDates(v) { return v is list && v.size() <= 400 && v.join(',').matches('^[0-9,-]*$'); }
+    function validPublicAway(id, d) {
+      let src = get(awaySource(id)).data;
+      return id.matches('^(WS|LR|LH)_.+') && d.size() == 11
+        && d.keys().hasAll(['personId', 'leaveDates', 'leaveDays', 'officialDates', 'officialDays', 'hours', 'startAt', 'endAt', 'revision', 'updatedBy', 'updatedAt'])
+        && d.personId == src.personId
+        && src.get('status', 'APPROVED') == 'APPROVED' && d.revision == src.get('revision', 0)
+        && awayDates(d.leaveDates) && awayDates(d.officialDates)
+        && isHalf(d.leaveDays) && isHalf(d.officialDays) && isHalf(d.hours)
+        && (d.startAt == null || isStr(d.startAt, 19, 32)) && (d.endAt == null || isStr(d.endAt, 19, 32))
+        && (id.matches('^WS_.+') || (d.officialDates.size() > 0) == (src.leaveType == 'OFFICIAL'));
+    }
+    match /lw_public_away/{id} {
+      allow read: if live();
+      allow create, update: if canProxy() && stamped(request.resource.data) && validPublicAway(id, request.resource.data);
+      allow delete: if canProxy() && (!exists(awaySource(id)) || get(awaySource(id)).data.get('status', 'APPROVED') != 'APPROVED');
     }
 
     // ---------- 全連公開任務行事曆項目 ----------
@@ -995,7 +1022,8 @@ service cloud.firestore {
     // ---------- Phase 3：平日請假／外散宿／結訓假與 >= 7.0 日營長批示兩段鎖 ----------
     match /lw_leave_requests/{reqId} {
       allow read: if isStaff() || ownsPerson(resource.data.personId)
-        || (isOnDuty() && resource.data.status == 'APPROVED' && resource.data.leaveType in ['NIGHT_PASS', 'NIGHT_STAY']);
+        // 當期值星：已核定的外散宿，以及洽公（公假）——值星要看洽公事由才能掌握人員去向；事病假等仍讀不到
+        || (isOnDuty() && resource.data.status == 'APPROVED' && resource.data.leaveType in ['NIGHT_PASS', 'NIGHT_STAY', 'OFFICIAL']);
       allow create: if (request.resource.data.days > 0 || request.resource.data.fractionalHours > 0)
         && validLeaveRequest(request.resource.data) && stamped(request.resource.data)
         && requestHonorBacked(request.resource.data) && genderLeaveOk(request.resource.data)
@@ -1273,15 +1301,26 @@ service cloud.firestore {
 
     // ---------- Phase 4：值星收假現場清點打勾（限當期值星官／值星班長與四級常設幹部；一般非值星同袍不可讀寫，且與點名簿正式點名隔離）----------
     match /lw_duty_checkoffs/{cid} {
-      allow read: if isStaff() || isOnDuty();
-      allow create, update: if (isStaff() || isOnDuty())
-        && validDutyCheckoff(cid, request.resource.data) && stamped(request.resource.data);
+      // 本人只讀得到自己的返營紀錄
+      allow read: if isStaff() || isOnDuty() || (resource != null && ownsPerson(resource.data.personId));
+      allow create: if validDutyCheckoff(cid, request.resource.data) && stamped(request.resource.data)
+        && (isStaff() || isOnDuty()
+          // 本人回報返營；「我要外散宿」（_N）可先建一筆還沒回來的
+          || (selfReturn(request.resource.data) && (request.resource.data.checked == true || cid.matches('.+_N$'))));
+      allow update: if validDutyCheckoff(cid, request.resource.data) && stamped(request.resource.data)
+        && (isStaff() || isOnDuty() || (selfReturn(request.resource.data) && request.resource.data.checked == true));
       allow delete: if false;
+    }
+    // 本人回報：只能寫自己的名字、只能寫前後幾天
+    function selfReturn(d) {
+      let day = timestamp.date(int(d.date[0:4]), int(d.date[5:7]), int(d.date[8:10]));
+      return ownsPerson(d.personId) && d.get('bySelf', false) == true && d.personDisplayName == myRosterName()
+        && day <= request.time + duration.value(2, 'd') && day >= request.time - duration.value(3, 'd');
     }
 
     function validDutyCheckoff(cid, d) {
-      return d.size() == 9
-        && cid == d.date + '_' + d.personId
+      return (d.size() == 9 || (d.size() == 10 && d.get('bySelf', false) == true))
+        && cid in [d.date + '_' + d.personId, d.date + '_' + d.personId + '_N']
         && isYmd(d.date) && isStr(d.personId, 1, 64)
         && isStr(d.personDisplayName, 1, 40) && !d.personDisplayName.matches('.*09[0-9]{8}.*')
         && isStr(d.department, 1, 20)
@@ -1354,8 +1393,9 @@ service cloud.firestore {
     match /lw_nightout_day_approvals/{day} {
       allow read: if live();
       allow create, update: if validNightOutDay(day, request.resource.data) && stamped(request.resource.data) && (
-        // 連長／代理管理者核定
+        // 連長／代理管理者核定：要有人呈報才能核；退回的要等重新呈報
         (roleIn(['commander', 'manager']) && request.resource.data.status == 'APPROVED'
+          && resource != null && resource.data.status in ['PENDING', 'APPROVED']
           && request.resource.data.approvedByName == myRosterName()
           && request.resource.data.changedAfterApproval == false)
         // 連長／代理管理者退回呈報，或收回已核定的名單
@@ -1390,8 +1430,8 @@ service cloud.firestore {
     function dutyDoc() { return get(/databases/$(database)/documents/lw_duty/current).data; }
     function proposerLabelOk(label) {
       return (label == '假參' && roleIn(['hr']))
-        || (label == '值星官' && isOnDuty() && uid() in dutyDoc().dutyOfficerUids)
-        || (label == '值星班長' && isOnDuty() && uid() in dutyDoc().dutyNcoUids);
+        || (label == '值星官' && isOnDuty() && inDutyList(dutyDoc(), 'dutyOfficerUids', 'dutyOfficerPersonIds'))
+        || (label == '值星班長' && isOnDuty() && inDutyList(dutyDoc(), 'dutyNcoUids', 'dutyNcoPersonIds'));
     }
     match /lw_nightout_ban_proposals/{pid} {
       allow read: if isStaff() || (live() && resource.data.proposerUid == uid());
@@ -1558,6 +1598,21 @@ service cloud.firestore {
         && isStr(d.personId, 1, 64) && isStr(d.personDisplayName, 1, 40) && d.year is int && d.year >= 2000 && d.year <= 2100
         && isHalf(d.comfort) && isHalf(d.compensatory) && isHalf(d.honor)
         && d.comfort + d.compensatory + d.honor >= 0.5 && d.comfort + d.compensatory + d.honor <= 400;
+    }
+
+    // 手機通知登記：只有本人能看、能寫；同一支手機換人登入時，新的人可接手同一個通知網址
+    match /lw_push_subs/{id} {
+      allow read: if live() && resource.data.uid == uid();
+      allow create: if live() && validPushSub(id, request.resource.data);
+      allow update: if live() && validPushSub(id, request.resource.data)
+        && (resource.data.uid == uid() || resource.data.endpoint == request.resource.data.endpoint);
+      allow delete: if live() && resource.data.uid == uid();
+    }
+
+    function validPushSub(id, d) {
+      return d.size() == 6 && id.matches('^[0-9a-f]{64}$') && d.uid == uid()
+        && isStr(d.endpoint, 20, 1000) && d.endpoint.matches('^https://([a-z0-9-]+[.])*(push[.]apple[.]com|fcm[.]googleapis[.]com|notify[.]windows[.]com|push[.]services[.]mozilla[.]com)/.+$')
+        && isStr(d.p256dh, 80, 100) && isStr(d.auth, 16, 40) && d.ping is bool && d.updatedAt == request.time;
     }
 
     match /lw_early_release/{date} {
